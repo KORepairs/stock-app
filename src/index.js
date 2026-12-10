@@ -22,7 +22,6 @@ import {
   insertSalePG,
   listSalesPG,
   getNextSkuForCategoryPG,
-  logEbayUpdatePG,
   listEbayUpdatesPG,
   setEbayUpdateDonePG,
   getNextRefurbSkuPG,
@@ -73,6 +72,10 @@ import {
   partsNeededListWhereSql,
   refurbActiveStatusSql,
 } from './dashboardPredicates.js';
+import {
+  productIsAlreadyListed,
+  recordListedQuantityIncreasePG,
+} from './ebayQuantityUpdates.js';
 import fs from 'node:fs';
 import multer from 'multer';
 import archiver from 'archiver';
@@ -489,8 +492,18 @@ server_ram: server_ram || null,
 server_hdd: server_hdd || null,
 };
 
-    const { rows } = await pgQuery(
-      `
+    const row = await withTransaction(async (client) => {
+      const exec = (text, params) => client.query(text, params);
+      const { rows: lockedRows } = await exec(
+        'SELECT * FROM products WHERE id = $1 FOR UPDATE',
+        [data.id]
+      );
+      const locked = lockedRows[0];
+      if (!locked) return null;
+
+      const oldQty = Number(locked.quantity) || 0;
+      const { rows } = await exec(
+        `
       UPDATE products
 SET
   sku = $1,
@@ -513,29 +526,46 @@ WHERE id = $17
 RETURNING *;
 
       `,
-      [
-  data.sku,
-  codeNorm,
-  data.name,
-  data.notes,
-  data.on_ebay,
-  data.cost,
-  data.retail,
-  data.fees,
-  data.postage,
-  data.postage_group,
-  data.quantity,
-data.battery_health,
-data.server_cpu_1,
-data.server_cpu_2,
-data.server_ram,
-data.server_hdd,
-data.id,
-codeProvided,
-]
-    );
+        [
+          data.sku,
+          codeNorm,
+          data.name,
+          data.notes,
+          data.on_ebay,
+          data.cost,
+          data.retail,
+          data.fees,
+          data.postage,
+          data.postage_group,
+          data.quantity,
+          data.battery_health,
+          data.server_cpu_1,
+          data.server_cpu_2,
+          data.server_ram,
+          data.server_hdd,
+          data.id,
+          codeProvided,
+        ]
+      );
 
-    const row = rows[0];
+      const updated = rows[0];
+      if (!updated) return null;
+
+      await recordListedQuantityIncreasePG(
+        {
+          sku: locked.sku,
+          code: locked.code,
+          oldQty,
+          newQty: Number(updated.quantity) || 0,
+          listed: productIsAlreadyListed(locked),
+          note: null,
+        },
+        exec
+      );
+
+      return updated;
+    });
+
     if (!row) return res.status(404).json({ error: 'not found' });
 
     res.json(row);
@@ -838,28 +868,49 @@ if (!isUniqueItem) {
     }
 
     if (incrementTarget) {
-      const existing = incrementTarget;
-      const oldQty = Number(existing.quantity) || 0;
-      const updated = await adjustQtyPG(existing.id, qtyDelta);
-      const newQty = Number(updated.quantity) || 0;
+      const result = await withTransaction(async (client) => {
+        const exec = (text, params) => client.query(text, params);
+        const { rows: lockedRows } = await exec(
+          'SELECT * FROM products WHERE id = $1 FOR UPDATE',
+          [incrementTarget.id]
+        );
+        const existing = lockedRows[0];
+        if (!existing) {
+          const err = new Error('not found');
+          err.statusCode = 404;
+          throw err;
+        }
 
-      if (oldQty === 0 && newQty > 0) {
-        await setEbayStatus(existing.id, 'ready_to_list');
-      }
+        const oldQty = Number(existing.quantity) || 0;
+        const updated = await adjustQtyPG(existing.id, qtyDelta, exec);
+        if (!updated) {
+          const err = new Error('not found');
+          err.statusCode = 404;
+          throw err;
+        }
+        const newQty = Number(updated.quantity) || 0;
 
-      if (Number(existing.on_ebay) === 1) {
-        await logEbayUpdatePG({
-          sku: existing.sku,
-          code: existing.code || codeNorm,
-          delta: qtyDelta,
-          oldQty,
-          newQty,
-          note: notes || null,
-        });
-      }
+        if (oldQty === 0 && newQty > 0) {
+          await setEbayStatus(existing.id, 'ready_to_list', exec);
+        }
+
+        await recordListedQuantityIncreasePG(
+          {
+            sku: existing.sku,
+            code: existing.code || codeNorm,
+            oldQty,
+            newQty,
+            listed: productIsAlreadyListed(existing),
+            note: notes || null,
+          },
+          exec
+        );
+
+        return { existing, oldQty, newQty };
+      });
 
       return res.json({
-        message: `UPDATED: SKU ${existing.sku} (qty ${oldQty} → ${newQty}) ✅`,
+        message: `UPDATED: SKU ${result.existing.sku} (qty ${result.oldQty} → ${result.newQty}) ✅`,
       });
     }
 
@@ -890,17 +941,6 @@ server_cpu_2: server_cpu_2 || null,
 server_ram: server_ram || null,
 server_hdd: server_hdd || null,
     });
-
-    if (Number(created.on_ebay) === 1) {
-      await logEbayUpdatePG({
-        sku: created.sku,
-        code: created.code || codeNorm,
-        delta: qtyDelta,
-        oldQty: 0,
-        newQty: Number(created.quantity) || qtyDelta,
-        note: notes || null,
-      });
-    }
 
     return res.json({
       message: `CREATED: New SKU ${created.sku} (qty ${created.quantity}) ✅ label the item`,
@@ -933,7 +973,7 @@ app.get('/api/ebay-updates', async (req, res) => {
     res.json(rows);
   } catch (err) {
     console.error('list ebay updates error:', err);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Failed to list eBay updates' });
   }
 });
 
@@ -951,7 +991,7 @@ app.put('/api/ebay-updates/:id', async (req, res) => {
     res.json(row);
   } catch (err) {
     console.error('set ebay update done error:', err);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Failed to update eBay update' });
   }
 });
 
@@ -985,7 +1025,7 @@ app.put('/api/ebay-updates/:id/relist', async (req, res) => {
     });
   } catch (err) {
     console.error('mark ebay update as relist error:', err);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Failed to mark eBay update as relist' });
   }
 });
 
@@ -1498,7 +1538,30 @@ RETURNING *;
     ) {
       try {
         if (retainedCProduct) {
-          const bumped = await adjustQtyPG(retainedCProduct.id, 1);
+          const bumped = await withTransaction(async (client) => {
+            const exec = (text, params) => client.query(text, params);
+            const { rows: lockedRows } = await exec(
+              'SELECT * FROM products WHERE id = $1 FOR UPDATE',
+              [retainedCProduct.id]
+            );
+            const locked = lockedRows[0];
+            if (!locked) return null;
+            const oldQty = Number(locked.quantity) || 0;
+            const updatedRow = await adjustQtyPG(retainedCProduct.id, 1, exec);
+            if (!updatedRow) return null;
+            await recordListedQuantityIncreasePG(
+              {
+                sku: locked.sku,
+                code: locked.code,
+                oldQty,
+                newQty: Number(updatedRow.quantity) || 0,
+                listed: productIsAlreadyListed(locked),
+                note: `Refurb complete #${id}`,
+              },
+              exec
+            );
+            return updatedRow;
+          });
           if (!bumped) {
             console.error(
               'Failed to sync stock after refurb complete: product not found',
@@ -1518,15 +1581,45 @@ RETURNING *;
           const existingProduct = await getProductByCodePG(skuToUse);
 
           if (existingProduct) {
-            const bumped = await adjustQtyPG(existingProduct.id, 1);
-            console.log(
-              'Stock incremented by 1 for SKU',
-              skuToUse,
-              '→ product id',
-              existingProduct.id,
-              'new qty:',
-              bumped.quantity
-            );
+            const bumped = await withTransaction(async (client) => {
+              const exec = (text, params) => client.query(text, params);
+              const { rows: lockedRows } = await exec(
+                'SELECT * FROM products WHERE id = $1 FOR UPDATE',
+                [existingProduct.id]
+              );
+              const locked = lockedRows[0];
+              if (!locked) return null;
+              const oldQty = Number(locked.quantity) || 0;
+              const updatedRow = await adjustQtyPG(existingProduct.id, 1, exec);
+              if (!updatedRow) return null;
+              await recordListedQuantityIncreasePG(
+                {
+                  sku: locked.sku,
+                  code: locked.code,
+                  oldQty,
+                  newQty: Number(updatedRow.quantity) || 0,
+                  listed: productIsAlreadyListed(locked),
+                  note: `Refurb complete #${id}`,
+                },
+                exec
+              );
+              return updatedRow;
+            });
+            if (!bumped) {
+              console.error(
+                'Failed to sync stock after refurb complete: product not found',
+                existingProduct.id
+              );
+            } else {
+              console.log(
+                'Stock incremented by 1 for SKU',
+                skuToUse,
+                '→ product id',
+                existingProduct.id,
+                'new qty:',
+                bumped.quantity
+              );
+            }
           } else {
             const data = {
               sku: skuToUse,
@@ -1939,7 +2032,16 @@ app.post('/api/stock/in', async (req, res) => {
     const updated = await withTransaction(async (client) => {
       const exec = (text, params) => client.query(text, params);
       const product = await resolveUniqueStockProduct(code, exec);
+      const { rows: lockedRows } = await exec(
+        'SELECT * FROM products WHERE id = $1 FOR UPDATE',
+        [product.id]
+      );
+      const locked = lockedRows[0];
+      if (!locked) {
+        throw stockStatusError(404, 'product not found');
+      }
 
+      const oldQty = Number(locked.quantity) || 0;
       const { rows } = await exec(
         `
         UPDATE products
@@ -1947,7 +2049,7 @@ app.post('/api/stock/in', async (req, res) => {
         WHERE id = $2
         RETURNING *;
         `,
-        [amount, product.id]
+        [amount, locked.id]
       );
 
       const row = rows[0];
@@ -1956,23 +2058,22 @@ app.post('/api/stock/in', async (req, res) => {
       }
 
       const newQty = Number(row.quantity) || 0;
-      const oldQty = newQty - amount;
 
       if (oldQty === 0 && newQty > 0) {
         await setEbayStatus(product.id, 'ready_to_list', exec);
-      } else if (Number(product.on_ebay) === 1) {
-        await logEbayUpdatePG(
-          {
-            sku: product.sku,
-            code: product.code || code,
-            delta: amount,
-            oldQty,
-            newQty,
-            note: 'Stock IN via scanner',
-          },
-          exec
-        );
       }
+
+      await recordListedQuantityIncreasePG(
+        {
+          sku: locked.sku,
+          code: locked.code || code,
+          oldQty,
+          newQty,
+          listed: productIsAlreadyListed(locked),
+          note: 'Stock IN via scanner',
+        },
+        exec
+      );
 
       return row;
     });
@@ -2107,19 +2208,19 @@ app.post('/api/stock/take', async (req, res) => {
         await setEbayStatus(product.id, 'ready_to_list', exec);
       } else if (oldQty > 0 && newQty === 0) {
         await setEbayStatus(product.id, 'not_listed', exec);
-      } else if (Number(product.on_ebay) === 1 && oldQty !== newQty) {
-        await logEbayUpdatePG(
-          {
-            sku: product.sku,
-            code: product.code || code,
-            delta: newQty - oldQty,
-            oldQty,
-            newQty,
-            note: 'Stock take adjustment',
-          },
-          exec
-        );
       }
+
+      await recordListedQuantityIncreasePG(
+        {
+          sku: locked.sku,
+          code: locked.code || code,
+          oldQty,
+          newQty,
+          listed: productIsAlreadyListed(locked),
+          note: 'Stock take adjustment',
+        },
+        exec
+      );
 
       return row;
     });

@@ -162,19 +162,36 @@
       .pipe-layout {
         display: grid;
         grid-template-columns: minmax(0, 5fr) minmax(0, 1fr);
-        gap: 16px;
+        grid-template-rows: auto 1fr;
+        column-gap: 16px;
+        row-gap: 8px;
         align-items: stretch;
       }
 
       .pipe-inprogress,
       .pipe-complete-wrap {
-        min-width: 0;
+        display: contents;
+      }
+
+      .pipe-inprogress h3 {
+        grid-column: 1;
+        grid-row: 1;
+        margin: 0;
       }
 
       .pipe-inprogress .pipe-grid {
         display: grid;
         grid-template-columns: repeat(5, minmax(0, 1fr));
+        grid-column: 1;
+        grid-row: 2;
         gap: 10px;
+        min-width: 0;
+      }
+
+      .pipe-complete-wrap h3 {
+        grid-column: 2;
+        grid-row: 1;
+        margin: 0;
       }
 
       .pipe-card {
@@ -182,7 +199,9 @@
       }
 
       .pipe-complete-wrap .pipe-card {
-        height: 100%;
+        grid-column: 2;
+        grid-row: 2;
+        min-width: 0;
         border-color: #d1d5db;
       }
 
@@ -289,6 +308,15 @@
         }
         .pipe-layout {
           grid-template-columns: 1fr;
+          grid-template-rows: none;
+          row-gap: 16px;
+        }
+        .pipe-inprogress h3,
+        .pipe-inprogress .pipe-grid,
+        .pipe-complete-wrap h3,
+        .pipe-complete-wrap .pipe-card {
+          grid-column: auto;
+          grid-row: auto;
         }
         .pipe-inprogress .pipe-grid {
           grid-template-columns: repeat(3, minmax(0, 1fr));

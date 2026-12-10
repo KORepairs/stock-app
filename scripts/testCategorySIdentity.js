@@ -537,8 +537,8 @@ assert.ok(
 assert.match(addSmartHandler, /kind === 'increment'/);
 assert.match(addSmartHandler, /createNotes = plan\.notes/);
 assert.match(addSmartHandler, /notes: createNotes/);
-assert.match(addSmartHandler, /setEbayStatus\(existing\.id, 'ready_to_list'\)/);
-assert.match(addSmartHandler, /logEbayUpdatePG/);
+assert.match(addSmartHandler, /setEbayStatus\(existing\.id, 'ready_to_list'(?:, exec)?\)/);
+assert.match(addSmartHandler, /recordListedQuantityIncreasePG/);
 assert.match(addSmartHandler, /uniqueViolationError\(err\.constraint\)/);
 assert.match(addSmartHandler, /Failed to add product/);
 assert.equal(addSmartHandler.includes('error: err.message'), false);

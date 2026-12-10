@@ -153,8 +153,8 @@ export async function findProductsBySkuOrCodePG(code, queryFn = pgQuery) {
 }
 
 // Increase/decrease quantity by a delta
-export async function adjustQtyPG(productId, delta) {
-  const { rows } = await pgQuery(
+export async function adjustQtyPG(productId, delta, queryFn = pgQuery) {
+  const { rows } = await queryFn(
     `
     UPDATE products
     SET quantity = quantity + $1
@@ -293,16 +293,6 @@ export async function getNextSkuForCategoryPG(prefix) {
   const nextNum = lastNum + 1;
 
   return `${p}${String(nextNum).padStart(4, '0')}`; // 4 digits
-}
-
-export async function logEbayUpdatePG({ sku, code = null, delta, oldQty, newQty, note = null }, queryFn = pgQuery) {
-  const { rows } = await queryFn(
-    `INSERT INTO ebay_updates (sku, code, delta, old_qty, new_qty, note)
-     VALUES ($1,$2,$3,$4,$5,$6)
-     RETURNING *`,
-    [sku, code, Number(delta) || 0, Number(oldQty) || 0, Number(newQty) || 0, note]
-  );
-  return rows[0];
 }
 
 export async function listEbayUpdatesPG({ done = false } = {}) {

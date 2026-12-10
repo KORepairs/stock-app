@@ -532,10 +532,10 @@ assert.equal(
   'public PATCH uses the shared status helper, not a private UPDATE'
 );
 assert.match(setEbayStatusFn, /applyProductEbayStatusPG/);
-assert.match(addSmartHandler, /setEbayStatus\((?:chosen|existing)\.id, 'ready_to_list'\)/);
+assert.match(addSmartHandler, /setEbayStatus\((?:chosen|existing)\.id, 'ready_to_list'(?:, exec)?\)/);
 assert.equal(
-  (addSmartHandler.match(/setEbayStatus\([^,]+, 'ready_to_list'\)/g) || []).length,
-  2,
+  (addSmartHandler.match(/setEbayStatus\([^,]+, 'ready_to_list'(?:, exec)?\)/g) || []).length,
+  1,
   'add-smart qty bump 0→positive uses postage-aware ready_to_list'
 );
 assert.match(stockInHandler, /setEbayStatus\(product\.id, 'ready_to_list'/);

@@ -1,0 +1,893 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Full Stocktake Reconciliation</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <link rel="stylesheet" href="/app.css">
+  <style>
+    .toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:12px 0}
+    .panel{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:14px;margin-top:14px}
+    .chips{display:flex;gap:8px;flex-wrap:wrap}
+    .chip{padding:4px 8px;border-radius:999px;font:12px/1.4 system-ui;border:1px solid var(--border);background:#fff;color:#111;cursor:pointer}
+    .chip.ok{background:#e8f6ea;color:#14532d;border-color:#86efac}
+    .chip.warn{background:#fff7e6;color:#7c4a03;border-color:#f5c16c}
+    .chip.bad{background:#fde8e8;color:#7f1d1d;border-color:#f0a8a8}
+    .chip.active{background:#111827;color:#fff;border-color:#111827}
+    .filters{display:flex;flex-direction:column;gap:10px;margin-top:12px}
+    .choices{display:flex;gap:6px;flex-wrap:wrap}
+    .choice{background:#fff;color:#111;border:1px solid var(--border);border-radius:999px;padding:4px 10px;font-size:13px}
+    .choice.active{background:#111827;color:#fff;border-color:#111827}
+    .searchline{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+    .searchline input{flex:1;min-width:220px;background:#fff;color:#111;border:1px solid var(--border);border-radius:6px;padding:8px 10px}
+    .searchline select{background:#fff;color:#111;border:1px solid var(--border);border-radius:6px;padding:8px}
+    table.reconcile{table-layout:auto;width:100%;background:#fff}
+    table.reconcile th,table.reconcile td{width:auto;max-width:none;overflow:visible;white-space:normal;vertical-align:top;text-align:left;color:#111;background:transparent}
+    table.reconcile th{background:var(--head);position:sticky;top:0}
+    table.reconcile td.include{width:72px;white-space:nowrap}
+    table.reconcile td.sku{white-space:normal}
+    .sku-code{font-family:ui-monospace,Menlo,Consolas,monospace;white-space:nowrap}
+    .sku-note{display:block;margin-top:4px;color:#1e3a8a;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-size:12px;font-weight:650;line-height:1.35}
+    table.reconcile td.product{min-width:160px}
+    table.reconcile td.change{white-space:nowrap}
+    table.reconcile td.current,table.reconcile td.proposed{min-width:128px}
+    table.reconcile tr.kind-create td.change{color:#1d4ed8;font-weight:700}
+    table.reconcile tr.kind-zero td.change{color:#9a3412;font-weight:700}
+    .vline{margin:0 0 2px}
+    .vlabel{color:#6b7280}
+    .changed{background:#fde68a;border-radius:4px;padding:0 4px;font-weight:700}
+    .pager{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px}
+    .warn-box,.note-box{border-radius:8px;padding:10px;margin-top:10px}
+    .warn-box{background:#fff7e6;color:#7c4a03;border:1px solid #f5c16c}
+    .note-box{background:#eff6ff;color:#1e3a8a;border:1px solid #bfdbfe}
+    .bad-box{background:#fde8e8;color:#7f1d1d;border:1px solid #f0a8a8;border-radius:8px;padding:10px;margin-top:10px}
+    .muted{color:#6b7280}
+    label.check{display:flex;gap:8px;align-items:flex-start;margin-top:8px}
+    tr.excluded{opacity:.55}
+    .review-list{margin:8px 0 0;padding-left:18px}
+    .sku-cloud{margin:8px 0 0;line-height:1.6}
+    details.placeholders{margin-top:8px}
+    .table-wrap{overflow-x:auto}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <aside id="sidebar"></aside>
+    <main class="page">
+      <h1>Full Stocktake Reconciliation</h1>
+      <p class="muted">Upload the original nine-sheet workbook. Category C is excluded. Nothing is saved until you confirm, and live eBay listings are not changed.</p>
+
+      <div class="panel">
+        <div class="toolbar">
+          <input id="file" type="file" accept=".xlsx" style="display:none">
+          <button type="button" id="choose">Choose workbook…</button>
+          <span id="fileName" class="muted">No file chosen</span>
+          <button type="button" id="preview" disabled>Preview</button>
+        </div>
+      </div>
+
+      <div id="result"></div>
+      <div class="panel" id="historyPanel">
+        <h2>Reconciliation history</h2>
+        <p class="muted">Saved reports stay in the database and can be downloaded again. This page does not undo a reconciliation.</p>
+        <div id="history">Loading…</div>
+      </div>
+    </main>
+  </div>
+<script>
+const fileInput = document.getElementById('file');
+const choose = document.getElementById('choose');
+const fileName = document.getElementById('fileName');
+const previewBtn = document.getElementById('preview');
+const result = document.getElementById('result');
+const gbpFormat = new Intl.NumberFormat('en-GB', { style: 'currency', currency: 'GBP', minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const CATEGORIES = ['A','B','D','E','F','G','P','R','S'];
+const KIND_OPTIONS = [
+  ['', 'All changes'],
+  ['quantity', 'Quantity'],
+  ['zero', 'Set to zero'],
+  ['create', 'New products'],
+  ['name', 'Names'],
+  ['notes', 'Notes'],
+  ['retail', 'Retail prices'],
+  ['ebay', 'All eBay changes'],
+  ['ebay-status', 'eBay status'],
+  ['ebay-update', 'eBay quantity updates'],
+  ['ebay-review', 'eBay review'],
+  ['postage', 'Postage proposals'],
+  ['review', 'Flagged for review'],
+];
+const KIND_LABELS = {
+  quantity: 'Quantity',
+  zero: 'Set to zero',
+  create: 'New product',
+  name: 'Name',
+  notes: 'Notes',
+  retail: 'Retail price',
+  'ebay-status': 'eBay status',
+  'ebay-update': 'eBay quantity update',
+  'ebay-review': 'eBay review',
+  postage: 'Postage',
+};
+const EBAY_KINDS = new Set(['ebay-status', 'ebay-update', 'ebay-review']);
+const STATUS_LABELS = {
+  listed: 'Listed',
+  ready_to_list: 'Needs relisting',
+  sold_on_ebay: 'Sold on eBay',
+  not_listed: 'Not listed',
+};
+let current = null;
+let backupRef = null;
+
+choose.addEventListener('click', () => fileInput.click());
+fileInput.addEventListener('change', () => {
+  fileName.textContent = fileInput.files[0] ? fileInput.files[0].name : 'No file chosen';
+  previewBtn.disabled = !fileInput.files[0];
+});
+
+previewBtn.addEventListener('click', async () => {
+  const data = new FormData();
+  data.append('file', fileInput.files[0]);
+  previewBtn.disabled = true;
+  result.innerHTML = '<div class="panel">Reading workbook…</div>';
+  try {
+    const response = await fetch('/api/stocktake/reconcile/preview', { method: 'POST', body: data });
+    const body = await response.json();
+    if (!response.ok) throw new Error(body.error || 'The workbook could not be read.');
+    current = body;
+    current.filename = fileInput.files[0].name;
+    current.included = {};
+    backupRef = null;
+    render();
+  } catch (error) {
+    result.innerHTML = '<div class="bad-box"></div>';
+    result.querySelector('.bad-box').textContent = error.message;
+  } finally {
+    previewBtn.disabled = !fileInput.files[0];
+  }
+});
+
+function gbp(value) {
+  if (value == null || value === '') return '—';
+  const number = Number(value);
+  if (!Number.isFinite(number)) return '—';
+  return gbpFormat.format(number);
+}
+
+function sameMoney(left, right) {
+  const a = left == null || left === '' ? null : Number(left);
+  const b = right == null || right === '' ? null : Number(right);
+  if (!Number.isFinite(a) && !Number.isFinite(b)) return true;
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return false;
+  return Math.round(a * 100) === Math.round(b * 100);
+}
+
+function textValue(value) {
+  if (value == null || value === '') return '(blank)';
+  return String(value);
+}
+
+function statusLabel(status) {
+  return STATUS_LABELS[status] || status || 'Not listed';
+}
+
+function statusText(value) {
+  if (!value) return '—';
+  const flag = Number(value.on_ebay) === 1 ? 'on eBay' : 'not on eBay';
+  return `${statusLabel(value.ebay_status)} (${flag})`;
+}
+
+function paddingKey(sku) {
+  const match = String(sku || '').toUpperCase().match(/^([A-Z]+)0*(\d+)$/);
+  if (!match) return null;
+  return match[1] + String(Number(match[2]));
+}
+
+function punctuationKey(sku) {
+  return String(sku || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+function buildLookups() {
+  const names = new Map();
+  const padding = new Map();
+  const loose = new Map();
+  for (const row of current.baseline || []) {
+    names.set(row.sku, row);
+    const key = paddingKey(row.sku);
+    if (key) {
+      const list = padding.get(key) || [];
+      list.push(row);
+      padding.set(key, list);
+    }
+    const looseKey = punctuationKey(row.sku);
+    const looseList = loose.get(looseKey) || [];
+    looseList.push(row);
+    loose.set(looseKey, looseList);
+  }
+  current.lookups = { names, padding, loose };
+}
+
+function productName(change) {
+  if (change.kind === 'create') return change.after && change.after.name ? String(change.after.name) : '';
+  if (change.kind === 'name') return `${change.before || ''} ${change.after || ''}`;
+  const row = current.lookups.names.get(change.sku);
+  return row && row.name ? String(row.name) : '';
+}
+
+function displayName(change) {
+  if (change.kind === 'create') return (change.after && change.after.name) || '(no name)';
+  if (change.kind === 'name') return change.before || '(blank)';
+  const row = current.lookups.names.get(change.sku);
+  return (row && row.name) || '(no name)';
+}
+
+function paddingMatches(change) {
+  const key = paddingKey(change.sku);
+  if (!key) return [];
+  return (current.lookups.padding.get(key) || []).filter((row) => row.sku !== change.sku);
+}
+
+function punctuationMatches(change) {
+  return (current.lookups.loose.get(punctuationKey(change.sku)) || []).filter((row) => row.sku !== change.sku);
+}
+
+function mismatchNote(change) {
+  if (change.kind === 'create') {
+    const padded = paddingMatches(change);
+    if (padded.length) {
+      return padded.map((row) => `Also ${row.sku}, qty ${row.quantity}. Not merged.`).join(' ');
+    }
+    const loose = punctuationMatches(change);
+    if (loose.length) {
+      return loose.map((row) => `Also ${row.sku}. Not merged.`).join(' ');
+    }
+  }
+  if (change.kind === 'zero') {
+    const key = paddingKey(change.sku);
+    const creates = current.plan.changes.filter((item) => item.kind === 'create' && paddingKey(item.sku) === key && item.sku !== change.sku);
+    if (creates.length) {
+      return creates.map((item) => `Also proposed as ${item.sku}. Not merged.`).join(' ');
+    }
+  }
+  return '';
+}
+
+function mismatchSummary() {
+  const creates = current.plan.changes.filter((item) => item.kind === 'create');
+  const padded = [];
+  const punctuation = [];
+  let alsoZero = 0;
+  for (const change of creates) {
+    const matches = paddingMatches(change);
+    if (matches.length) {
+      padded.push({ change, matches });
+      if (matches.some((row) => current.plan.changes.some((item) => item.kind === 'zero' && item.sku === row.sku))) alsoZero += 1;
+    } else if (punctuationMatches(change).length) {
+      punctuation.push({ change, matches: punctuationMatches(change) });
+    }
+  }
+  return { total: creates.length, padded, punctuation, alsoZero };
+}
+
+function part(label, text, changed) {
+  return { label, text, changed: Boolean(changed) };
+}
+
+function valueParts(change, side) {
+  const proposed = side === 'after';
+  if (change.kind === 'retail') {
+    const source = proposed ? change.after : change.before;
+    return [
+      part('Retail', gbp(source.retail), proposed && !sameMoney(change.before.retail, change.after.retail)),
+      part('Cost', gbp(source.cost), proposed && !sameMoney(change.before.cost, change.after.cost)),
+      part('Fees', gbp(source.fees), proposed && !sameMoney(change.before.fees, change.after.fees)),
+      part('Postage', gbp(source.postage), proposed && !sameMoney(change.before.postage, change.after.postage)),
+      part('Profit', gbp(source.unitProfit), proposed && !sameMoney(change.before.unitProfit, change.after.unitProfit)),
+    ];
+  }
+  if (change.kind === 'notes') {
+    const text = proposed ? (change.after == null ? '(cleared)' : textValue(change.after)) : textValue(change.before);
+    return [part('', text, proposed && textValue(change.before) !== text)];
+  }
+  if (change.kind === 'ebay-status' || change.kind === 'ebay-review') {
+    const text = statusText(proposed ? change.after : change.before);
+    return [part('', text, proposed && statusText(change.before) !== statusText(change.after))];
+  }
+  if (change.kind === 'ebay-update') {
+    return [part('', proposed ? `Pending to ${change.after.newQty}` : `Pending from ${change.before.oldQty}`, proposed)];
+  }
+  if (change.kind === 'postage') {
+    const source = proposed ? change.after : change.before;
+    const text = `${source.postage_group || '(no group)'} / ${gbp(source.postage)}`;
+    const beforeText = `${change.before.postage_group || '(no group)'} / ${gbp(change.before.postage)}`;
+    return [part('', text, proposed && text !== beforeText)];
+  }
+  if (change.kind === 'zero') {
+    if (!proposed) {
+      return [
+        part('Quantity', String(change.before.quantity), false),
+        part('eBay', statusLabel(change.before.ebay_status), false),
+      ];
+    }
+    return [
+      part('Quantity', '0', true),
+      part('eBay', 'Not listed', true),
+    ];
+  }
+  if (change.kind === 'create') {
+    if (!proposed) return [part('', 'Not in the database', false)];
+    const after = change.after;
+    return [
+      part('Quantity', String(after.quantity), true),
+      part('Retail', gbp(after.retail), true),
+      part('eBay', statusLabel(after.ebay_status), true),
+    ];
+  }
+  const beforeText = textValue(change.before);
+  const afterText = textValue(change.after);
+  return [part('', proposed ? afterText : beforeText, proposed && beforeText !== afterText)];
+}
+
+function renderParts(cell, parts) {
+  cell.replaceChildren();
+  for (const item of parts) {
+    const line = document.createElement('div');
+    line.className = 'vline';
+    if (item.label) {
+      const label = document.createElement('span');
+      label.className = 'vlabel';
+      label.textContent = `${item.label} `;
+      line.appendChild(label);
+    }
+    const text = document.createElement('span');
+    text.textContent = item.text;
+    if (item.changed) text.className = 'changed';
+    line.appendChild(text);
+    cell.appendChild(line);
+  }
+}
+
+function storedOn(change) {
+  return Object.prototype.hasOwnProperty.call(current.included, change.id)
+    ? current.included[change.id]
+    : change.included;
+}
+
+function isOn(change) {
+  if (change.kind === 'ebay-update') {
+    const quantity = current.plan.changes.find((item) => item.id === 'quantity:' + change.sku);
+    if (quantity && !storedOn(quantity)) return false;
+    const status = current.plan.changes.find((item) => item.id === 'ebay-status:' + change.sku);
+    if (!status) return true;
+    return storedOn(status) ? status.after.ebay_status === 'listed' : Number(status.before.on_ebay) === 1;
+  }
+  if (change.kind === 'postage') {
+    const retail = current.plan.changes.find((item) => item.id === 'retail:' + change.sku);
+    const created = current.plan.changes.find((item) => item.id === 'create:' + change.sku);
+    if ((retail && !storedOn(retail)) || (created && !storedOn(created))) return false;
+  }
+  return storedOn(change);
+}
+
+function selectedChanges() {
+  return current.plan.changes.filter((change) => isOn(change));
+}
+
+function totals() {
+  const rows = new Map(current.baseline.map((row) => [row.sku, { quantity: Number(row.quantity) || 0, retail: Number(row.retail) || 0 }]));
+  let beforeUnits = 0;
+  let beforeValue = 0;
+  for (const row of rows.values()) {
+    beforeUnits += row.quantity;
+    beforeValue += row.quantity * row.retail;
+  }
+  const after = new Map(rows);
+  for (const change of selectedChanges()) {
+    const currentRow = after.get(change.sku) || { quantity: 0, retail: 0 };
+    if (change.kind === 'quantity') after.set(change.sku, { ...currentRow, quantity: change.after });
+    if (change.kind === 'zero') after.set(change.sku, { ...currentRow, quantity: 0 });
+    if (change.kind === 'retail') after.set(change.sku, { ...currentRow, retail: Number(change.after.retail) || 0 });
+    if (change.kind === 'create') after.set(change.sku, { quantity: change.after.quantity, retail: Number(change.after.retail) || 0 });
+  }
+  let afterUnits = 0;
+  let afterValue = 0;
+  for (const row of after.values()) {
+    afterUnits += row.quantity;
+    afterValue += row.quantity * row.retail;
+  }
+  return { beforeUnits, beforeValue, afterUnits, afterValue };
+}
+
+function countKind(kind) {
+  const category = current.view ? current.view.category : '';
+  return current.plan.changes.filter((change) => {
+    if (category && change.category !== category) return false;
+    return matchesKind(change, kind);
+  }).length;
+}
+
+function matchesKind(change, kind) {
+  if (!kind) return true;
+  if (kind === 'review') return Boolean(change.review);
+  if (kind === 'ebay') return EBAY_KINDS.has(change.kind);
+  return change.kind === kind;
+}
+
+function render() {
+  buildLookups();
+  const plan = current.plan;
+  const counts = plan.counts;
+  const coverage = plan.coverage;
+  current.view = { category: '', kind: '', search: '', page: 1, pageSize: 50 };
+  const nameCount = countKind('name');
+  const notesCount = countKind('notes');
+  const retailCount = countKind('retail');
+  const ebayCount = countKind('ebay');
+  const mismatches = mismatchSummary();
+  result.innerHTML = `
+    <div class="panel">
+      <p id="previewBanner" class="muted"></p>
+      <div class="chips" id="summaryChips"></div>
+      <div id="totals" style="margin-top:10px"></div>
+      <div id="mismatchBox" class="note-box" hidden></div>
+      <div id="auctionBox" class="warn-box" hidden></div>
+      ${coverage.low ? '<div class="warn-box" id="coverageWarn"></div>' : ''}
+      ${plan.errors.length ? '<div class="bad-box" id="errorBox"></div>' : ''}
+    </div>
+    <div class="panel">
+      <div class="filters">
+        <div class="choices" id="categories"></div>
+        <div class="choices" id="kinds"></div>
+        <div class="searchline">
+          <input id="search" placeholder="Search SKU or product name">
+          <label>Rows <select id="pageSize"><option value="25">25</option><option value="50" selected>50</option><option value="100">100</option></select></label>
+        </div>
+      </div>
+      <div class="pager">
+        <button type="button" id="prevPage">Previous</button>
+        <span id="pageLabel"></span>
+        <button type="button" id="nextPage">Next</button>
+      </div>
+      <div class="table-wrap">
+        <table class="reconcile">
+          <thead><tr><th>Include</th><th>SKU</th><th>Product</th><th>Change</th><th>Current</th><th>Proposed</th><th>Review</th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+      <div id="reviews"></div>
+      <div class="warn-box" id="backupBox"></div>
+      <div class="toolbar">
+        <button type="button" id="createBackup" ${current.canConfirm ? '' : 'disabled'}>Create server backup</button>
+        <span id="backupState" class="muted">No stored backup selected for this preview.</span>
+      </div>
+      <div id="massZero" class="warn-box" hidden></div>
+      ${coverage.low ? '<label class="check"><input id="lowCoverage" type="checkbox"> I understand this workbook covers fewer than 80% of the named products in these categories.</label>' : ''}
+      <div class="toolbar">
+        <button id="confirm" type="button" ${current.canConfirm ? '' : 'disabled'}>Save included changes</button>
+        <span id="confirmMsg" class="muted"></span>
+      </div>
+    </div>
+  `;
+  const banner = document.getElementById('previewBanner');
+  banner.textContent = current.filename
+    ? `Showing the stored preview for ${current.filename}. Uploading another workbook replaces this view and does not save stock.`
+    : 'Showing the stored preview. Uploading another workbook replaces this view and does not save stock.';
+  const chips = document.getElementById('summaryChips');
+  addChip(chips, `Valid workbook products ${counts.validWorkbookProducts}`, '', false);
+  addChip(chips, `Unchanged ${counts.unchanged}`, '', false);
+  addChip(chips, `Quantity up ${counts.quantityIncreases}`, '', false);
+  addChip(chips, `Quantity down ${counts.quantityDecreases}`, '', false);
+  addChip(chips, `Set to zero ${counts.missingZero}`, 'zero', true);
+  addChip(chips, `New products ${counts.creates}`, 'create', false);
+  addChip(chips, `Names ${nameCount}`, 'name', false);
+  addChip(chips, `Notes ${notesCount}`, 'notes', false);
+  addChip(chips, `Retail prices ${retailCount}`, 'retail', false);
+  addChip(chips, `eBay changes ${ebayCount}`, 'ebay', false);
+  addChip(chips, `Manual review ${counts.reviews}`, 'review', true);
+  addChip(chips, `Errors ${plan.errors.length}`, '', plan.errors.length > 0);
+  if (mismatches.padded.length || mismatches.punctuation.length) {
+    const box = document.getElementById('mismatchBox');
+    box.hidden = false;
+    const punctuation = mismatches.punctuation.map((item) => `${item.change.sku} matches ${item.matches[0].sku} apart from punctuation`).join('; ');
+    box.textContent = `${mismatches.padded.length} of ${mismatches.total} new products use a different number of zeros from an existing SKU${mismatches.alsoZero ? `, and ${mismatches.alsoZero} of those existing products are also proposed for zero` : ''}. ${punctuation ? `${punctuation}. ` : ''}The tick boxes are unchanged, and the SKUs are not merged.`;
+  }
+  const auction = document.getElementById('auctionBox');
+  if (!plan.auctionSupported) {
+    auction.hidden = false;
+    auction.textContent = plan.auctionLimitation;
+  }
+  if (coverage.low) {
+    document.getElementById('coverageWarn').textContent =
+      `This workbook names ${coverage.contained} of ${coverage.namedExisting} existing named products in scope (${Math.round(coverage.ratio * 100)}%). Saving needs the extra confirmation below.`;
+  }
+  if (plan.errors.length) {
+    document.getElementById('errorBox').textContent = plan.errors.map((error) => error.message).join('\n');
+  }
+  const categories = document.getElementById('categories');
+  addChoice(categories, 'category', '', 'All categories');
+  for (const category of CATEGORIES) {
+    const count = plan.changes.filter((change) => change.category === category).length;
+    addChoice(categories, 'category', category, `${category} ${count}`);
+  }
+  const kinds = document.getElementById('kinds');
+  for (const [kind, label] of KIND_OPTIONS) addChoice(kinds, 'kind', kind, label);
+  document.getElementById('search').addEventListener('input', (event) => {
+    current.view.search = event.target.value;
+    current.view.page = 1;
+    drawRows();
+  });
+  document.getElementById('pageSize').addEventListener('change', (event) => {
+    current.view.pageSize = Number(event.target.value) || 50;
+    current.view.page = 1;
+    drawRows();
+  });
+  document.getElementById('prevPage').addEventListener('click', () => {
+    current.view.page = Math.max(1, current.view.page - 1);
+    drawRows();
+  });
+  document.getElementById('nextPage').addEventListener('click', () => {
+    current.view.page += 1;
+    drawRows();
+  });
+  document.getElementById('backupBox').textContent = 'Confirmation checks a backup stored in this database after the preview was created. It does not check a file on this computer. The fresh download on the backup page is not recorded.';
+  document.getElementById('createBackup').addEventListener('click', createBackup);
+  document.getElementById('confirm').addEventListener('click', confirm);
+  drawRows();
+  drawTotals();
+}
+
+function addChip(parent, label, kind, warn) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = warn ? 'chip warn' : 'chip';
+  if (label.startsWith('Unchanged') || label.startsWith('Errors 0')) button.className = 'chip ok';
+  if (label.startsWith('Errors') && !label.endsWith(' 0')) button.className = 'chip bad';
+  button.textContent = label;
+  if (kind) button.addEventListener('click', () => chooseFilter('kind', kind));
+  parent.appendChild(button);
+}
+
+function addChoice(parent, group, value, label) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'choice';
+  button.dataset.group = group;
+  button.dataset.value = value;
+  button.dataset.label = label;
+  button.textContent = label;
+  button.addEventListener('click', () => chooseFilter(group, value));
+  parent.appendChild(button);
+}
+
+function chooseFilter(group, value) {
+  current.view[group] = value;
+  current.view.page = 1;
+  drawRows();
+}
+
+function filteredChanges() {
+  const view = current.view;
+  const search = view.search.trim().toUpperCase();
+  return current.plan.changes.filter((change) => {
+    if (view.category && change.category !== view.category) return false;
+    if (!matchesKind(change, view.kind)) return false;
+    if (search && !change.sku.toUpperCase().includes(search) && !productName(change).toUpperCase().includes(search)) return false;
+    return true;
+  });
+}
+
+function drawRows() {
+  const view = current.view;
+  const changes = filteredChanges();
+  const pageSize = view.pageSize;
+  const pages = Math.max(1, Math.ceil(changes.length / pageSize));
+  if (view.page > pages) view.page = pages;
+  const start = (view.page - 1) * pageSize;
+  const visible = changes.slice(start, start + pageSize);
+  document.querySelectorAll('.choice').forEach((button) => {
+    button.classList.toggle('active', current.view[button.dataset.group] === button.dataset.value);
+    if (button.dataset.group === 'kind') {
+      button.textContent = `${button.dataset.label} ${countKind(button.dataset.value)}`;
+    }
+  });
+  const body = document.getElementById('rows');
+  body.replaceChildren();
+  for (const change of visible) {
+    const row = document.createElement('tr');
+    row.className = `kind-${change.kind}`;
+    const include = document.createElement('td');
+    include.className = 'include';
+    const boxInput = document.createElement('input');
+    boxInput.type = 'checkbox';
+    boxInput.id = 'inc-' + cssEscape(change.id);
+    include.appendChild(boxInput);
+    const sku = document.createElement('td');
+    sku.className = 'sku';
+    const code = document.createElement('div');
+    code.className = 'sku-code';
+    code.textContent = change.sku;
+    sku.appendChild(code);
+    const hint = mismatchNote(change);
+    if (hint) {
+      const note = document.createElement('div');
+      note.className = 'sku-note';
+      note.textContent = hint;
+      sku.appendChild(note);
+    }
+    const product = document.createElement('td');
+    product.className = 'product';
+    product.textContent = displayName(change);
+    const kind = document.createElement('td');
+    kind.className = 'change';
+    kind.textContent = KIND_LABELS[change.kind] || change.kind;
+    const before = document.createElement('td');
+    before.className = 'current';
+    const after = document.createElement('td');
+    after.className = 'proposed';
+    renderParts(before, valueParts(change, 'before'));
+    renderParts(after, valueParts(change, 'after'));
+    const review = document.createElement('td');
+    review.textContent = change.warning || '';
+    row.append(include, sku, product, kind, before, after, review);
+    boxInput.checked = isOn(change);
+    boxInput.addEventListener('change', () => onToggle(change));
+    body.appendChild(row);
+  }
+  const label = document.getElementById('pageLabel');
+  const from = changes.length === 0 ? 0 : start + 1;
+  const to = Math.min(start + pageSize, changes.length);
+  label.textContent = changes.length
+    ? `Showing ${from}–${to} of ${changes.length}`
+    : 'No changes match these filters.';
+  document.getElementById('prevPage').disabled = view.page <= 1;
+  document.getElementById('nextPage').disabled = view.page >= pages;
+  drawReviews();
+  applyDependencies();
+}
+
+function filteredReviews() {
+  const view = current.view;
+  const search = view.search.trim().toUpperCase();
+  return current.plan.reviews.filter((item) => {
+    if (view.category && item.category !== view.category) return false;
+    if (view.kind && view.kind !== 'review') return false;
+    if (search && !String(item.sku).toUpperCase().includes(search) && !String(item.message || '').toUpperCase().includes(search)) return false;
+    return true;
+  });
+}
+
+function drawReviews() {
+  const reviewBox = document.getElementById('reviews');
+  const wasOpen = document.getElementById('placeholders') ? document.getElementById('placeholders').open : false;
+  const reviews = filteredReviews();
+  const placeholders = reviews.filter((item) => item.kind === 'placeholder' && !item.blocksZero);
+  const blocking = reviews.filter((item) => item.kind === 'placeholder' && item.blocksZero);
+  const genuine = reviews.filter((item) => item.kind !== 'placeholder');
+  reviewBox.replaceChildren();
+  const heading = document.createElement('h2');
+  heading.textContent = 'Manual review';
+  reviewBox.appendChild(heading);
+  const summary = document.createElement('p');
+  summary.textContent = `${genuine.length} item${genuine.length === 1 ? '' : 's'} need attention. ${blocking.length} empty row${blocking.length === 1 ? '' : 's'} match an existing product and will not be set to zero. ${placeholders.length} empty preallocated row${placeholders.length === 1 ? '' : 's'} will be ignored.`;
+  reviewBox.appendChild(summary);
+  if (genuine.length || blocking.length) {
+    const list = document.createElement('ul');
+    list.className = 'review-list';
+    for (const item of [...genuine, ...blocking]) {
+      const line = document.createElement('li');
+      line.textContent = item.message;
+      list.appendChild(line);
+    }
+    reviewBox.appendChild(list);
+  }
+  if (placeholders.length) {
+    const details = document.createElement('details');
+    details.id = 'placeholders';
+    details.className = 'placeholders';
+    details.open = wasOpen;
+    const summaryEl = document.createElement('summary');
+    summaryEl.textContent = `Show ${placeholders.length} ignored placeholder${placeholders.length === 1 ? '' : 's'}`;
+    details.appendChild(summaryEl);
+    const cloud = document.createElement('div');
+    cloud.className = 'sku-cloud';
+    cloud.textContent = placeholders.map((item) => item.sku).join(', ');
+    details.appendChild(cloud);
+    reviewBox.appendChild(details);
+  }
+}
+
+function cssEscape(value) {
+  return String(value).replace(/[^A-Za-z0-9_-]/g, '');
+}
+
+function box(id) {
+  return document.getElementById('inc-' + cssEscape(id));
+}
+
+function remember(id, checked) {
+  current.included[id] = checked;
+}
+
+function onToggle(change) {
+  remember(change.id, box(change.id).checked);
+  if (change.kind === 'quantity' && !box(change.id).checked) {
+    remember('ebay-update:' + change.sku, false);
+  }
+  if ((change.kind === 'retail' || change.kind === 'create') && !box(change.id).checked) {
+    remember('postage:' + change.sku, false);
+  }
+  applyDependencies();
+  drawTotals();
+}
+
+function applyDependencies() {
+  for (const change of current.plan.changes) {
+    const input = box(change.id);
+    const row = input && input.closest('tr');
+    if (!input || !row) continue;
+    if (change.kind === 'ebay-update') {
+      input.disabled = true;
+      input.checked = isOn(change);
+    }
+    if (change.kind === 'postage') {
+      const retail = current.plan.changes.find((item) => item.id === 'retail:' + change.sku);
+      const create = current.plan.changes.find((item) => item.id === 'create:' + change.sku);
+      input.disabled = Boolean((retail && !storedOn(retail)) || (create && !storedOn(create)));
+      if (input.disabled) input.checked = false;
+    }
+    row.classList.toggle('excluded', !input.checked);
+  }
+}
+
+function massZero() {
+  const positive = current.baseline.filter((row) => Number(row.quantity) > 0);
+  const zeros = selectedChanges().filter((change) => change.kind === 'zero' && Number(change.before.quantity) > 0);
+  const retailBySku = new Map(current.baseline.map((row) => [row.sku, Number(row.retail) || 0]));
+  let value = 0;
+  let units = 0;
+  for (const change of zeros) {
+    const quantity = Number(change.before.quantity);
+    units += quantity;
+    value += quantity * (retailBySku.get(change.sku) || 0);
+  }
+  const ratio = positive.length === 0 ? 0 : zeros.length / positive.length;
+  return {
+    count: zeros.length,
+    units,
+    retailValue: Math.round(value * 100) / 100,
+    required: zeros.length >= 50 || (positive.length > 0 && ratio >= 0.1),
+    phrase: `ZERO ${zeros.length} PRODUCTS`,
+  };
+}
+
+function drawMassZero() {
+  const panel = document.getElementById('massZero');
+  if (!panel) return;
+  const info = massZero();
+  const typed = panel.querySelector('input');
+  const previous = typed ? typed.value : '';
+  if (!info.required) {
+    panel.hidden = true;
+    panel.innerHTML = '';
+    return;
+  }
+  panel.hidden = false;
+  panel.innerHTML = '';
+  const text = document.createElement('div');
+  text.textContent = `${info.count} products with stock would be set to zero, removing ${info.units} units and ${gbp(info.retailValue)} of retail value. Type ${info.phrase} to continue.`;
+  const input = document.createElement('input');
+  input.id = 'massZeroPhrase';
+  input.autocomplete = 'off';
+  input.value = previous;
+  panel.appendChild(text);
+  panel.appendChild(input);
+}
+
+function drawTotals() {
+  const value = totals();
+  document.getElementById('totals').textContent =
+    `Stock units ${value.beforeUnits} → ${value.afterUnits}. Retail stock value ${gbp(value.beforeValue)} → ${gbp(value.afterValue)}.`;
+  drawMassZero();
+}
+
+async function createBackup() {
+  const state = document.getElementById('backupState');
+  state.textContent = 'Creating a stored backup…';
+  const response = await fetch('/api/backup/run', { method: 'POST' });
+  const body = await response.json();
+  if (!response.ok || !body.backup) {
+    backupRef = null;
+    state.textContent = 'The server did not store a backup.';
+    return;
+  }
+  backupRef = body.backup;
+  state.textContent = `Stored backup ${backupRef.id}, ${backupRef.filename}, created ${backupRef.created_at}. This is a database row, not a file saved on this computer.`;
+}
+
+async function confirm() {
+  const msg = document.getElementById('confirmMsg');
+  const low = document.getElementById('lowCoverage');
+  const zero = massZero();
+  const phrase = document.getElementById('massZeroPhrase');
+  if (!backupRef) {
+    msg.textContent = 'Create a stored server backup after this preview.';
+    return;
+  }
+  if (low && !low.checked) {
+    msg.textContent = 'Confirm the low coverage warning first.';
+    return;
+  }
+  if (zero.required && (!phrase || phrase.value !== zero.phrase)) {
+    msg.textContent = `Type ${zero.phrase} exactly.`;
+    return;
+  }
+  const included = {};
+  for (const change of current.plan.changes) included[change.id] = isOn(change);
+  msg.textContent = 'Saving…';
+  const response = await fetch('/api/stocktake/reconcile/confirm', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      previewId: current.previewId,
+      included,
+      acknowledgeLowCoverage: Boolean(low && low.checked),
+      massZeroConfirmation: phrase ? phrase.value : '',
+      backupId: backupRef.id,
+    }),
+  });
+  const body = await response.json();
+  if (!response.ok) {
+    msg.textContent = body.error || 'Nothing was saved.';
+    return;
+  }
+  msg.textContent = `Saved reconciliation ${body.reconciliationId}.`;
+  loadHistory();
+}
+
+async function loadHistory() {
+  const history = document.getElementById('history');
+  const response = await fetch('/api/stocktake/reconcile/history');
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    history.textContent = body.error || 'Reconciliation history is unavailable.';
+    return;
+  }
+  history.innerHTML = '';
+  const rows = body.reconciliations || [];
+  if (!rows.length) {
+    history.textContent = 'No reconciliations have been saved.';
+    return;
+  }
+  for (const row of rows) {
+    const line = document.createElement('div');
+    const link = document.createElement('a');
+    link.href = `/api/stocktake/reconcile/history/${row.id}`;
+    link.textContent = 'Download report';
+    line.append(`${row.created_at} ${row.filename} ${row.username} `);
+    line.appendChild(link);
+    history.appendChild(line);
+  }
+}
+
+async function loadStoredPreview() {
+  try {
+    const response = await fetch('/api/stocktake/reconcile/preview/current');
+    const body = await response.json();
+    if (!response.ok || !body.previewId) return;
+    current = body;
+    current.included = {};
+    backupRef = null;
+    if (current.filename) fileName.textContent = current.filename;
+    render();
+  } catch (error) {
+    result.innerHTML = '<div class="bad-box"></div>';
+    result.querySelector('.bad-box').textContent = 'The stored preview could not be displayed.';
+  }
+}
+
+loadHistory();
+loadStoredPreview();
+</script>
+<script src="/js/sidebar.js"></script>
+</body>
+</html>

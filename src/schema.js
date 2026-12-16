@@ -4,6 +4,12 @@ import {
   CREATE_PRODUCTS_CODE_NON_S_UQ_SQL,
   CREATE_PRODUCTS_S_CODE_NOTES_UQ_SQL,
 } from './categorySIdentity.js';
+import {
+  CREATE_STOCKTAKE_PREVIEWS_SQL,
+  CREATE_STOCKTAKE_RECONCILIATIONS_SQL,
+  STOCKTAKE_PREVIEW_COLUMNS,
+  STOCKTAKE_RECONCILIATION_COLUMNS,
+} from './stocktakeSchema.js';
 
 export const EXPECTED_TABLES = [
   'products',
@@ -16,6 +22,8 @@ export const EXPECTED_TABLES = [
   'trade_ins',
   'backup_files',
   'duplicate_review_decisions',
+  'stocktake_reconciliations',
+  'stocktake_previews',
 ];
 
 export const EXPECTED_COLUMNS = {
@@ -148,6 +156,8 @@ export const EXPECTED_COLUMNS = {
     'created_at',
     'updated_at',
   ],
+  stocktake_reconciliations: STOCKTAKE_RECONCILIATION_COLUMNS,
+  stocktake_previews: STOCKTAKE_PREVIEW_COLUMNS,
 };
 
 // FK-safe order: parents before children.
@@ -318,4 +328,6 @@ export const CREATE_STATEMENTS = [
       ON duplicate_review_decisions (decision)`,
   `CREATE INDEX duplicate_review_decisions_reviewed_at_idx
       ON duplicate_review_decisions (reviewed_at DESC)`,
+  CREATE_STOCKTAKE_RECONCILIATIONS_SQL,
+  CREATE_STOCKTAKE_PREVIEWS_SQL,
 ];

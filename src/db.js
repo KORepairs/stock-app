@@ -1,6 +1,7 @@
 // src/db.js
 import { pool, pgQuery, withTransaction } from './pg.js';
 import { EXPECTED_COLUMNS, EXPECTED_TABLES } from './schema.js';
+import { STOCKTAKE_MIGRATION_STATEMENTS } from './stocktakeSchema.js';
 import {
   CREATE_PRODUCTS_CODE_NON_S_UQ_SQL,
   CREATE_PRODUCTS_S_CODE_NOTES_UQ_SQL,
@@ -352,6 +353,10 @@ await pgQuery(`
     created_at TIMESTAMP DEFAULT NOW()
   );
 `);
+
+for (const statement of STOCKTAKE_MIGRATION_STATEMENTS) {
+  await pgQuery(statement);
+}
 
 await pgQuery(`
   ALTER TABLE products

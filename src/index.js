@@ -10,6 +10,7 @@ import cors from 'cors';
 import auth from 'basic-auth';
 import { fileURLToPath } from 'url';
 import { pgQuery, withTransaction } from './pg.js';
+import { registerStocktakeRoutes } from './stocktakeRoutes.js';
 import { assertSchema } from './db.js'
 import {
   listProductsPG,
@@ -172,6 +173,7 @@ app.get('/duplicate-review', (req, res) => res.sendFile(path.join(PUBLIC_DIR, 'd
 app.get('/import',         (req, res) => res.sendFile(path.join(PUBLIC_DIR, 'import.html')));
 app.get('/scan',           (req, res) => res.sendFile(path.join(PUBLIC_DIR, 'scan.html')));
 app.get('/stocktake',      (req, res) => res.sendFile(path.join(PUBLIC_DIR, 'stocktake.html')));
+registerStocktakeRoutes(app, { publicDir: PUBLIC_DIR, query: pgQuery, withTransaction });
 app.get('/report/sales',   (req, res) => res.sendFile(path.join(PUBLIC_DIR, 'report-sales.html')));
 app.get('/report/stock',   (req, res) => res.sendFile(path.join(PUBLIC_DIR, 'report-stock.html')));
 app.get('/quick-add',      (req, res) => res.sendFile(path.join(PUBLIC_DIR, 'quick-add.html')));
@@ -2896,6 +2898,23 @@ const PORT = process.env.PORT || 4100;
 
 // 1) Verify Postgres schema without mutating it
 await assertSchema();
+
+// Workbook-testing guard. Inactive unless STOCKTAKE_TEST_DATABASE is set,
+// so normal and production startup are unchanged.
+const stocktakeTestDatabase = String(process.env.STOCKTAKE_TEST_DATABASE || '').trim();
+if (stocktakeTestDatabase) {
+  if (stocktakeTestDatabase === 'railway') {
+    console.error('Refusing to start: the testing database cannot be named railway.');
+    process.exit(1);
+  }
+  const identity = await pgQuery('SELECT current_database() AS name');
+  const connected = identity.rows[0] ? String(identity.rows[0].name) : '';
+  if (!connected || connected === 'railway' || connected !== stocktakeTestDatabase) {
+    console.error('Refusing to start: connected database does not match the testing database.');
+    process.exit(1);
+  }
+  console.log(`[stocktake-test] Connected database verified: ${connected}`);
+}
 
 // 2) Start the server
 app.listen(PORT, () => {

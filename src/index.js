@@ -22,7 +22,6 @@ import {
   setQtyPG,
   insertSalePG,
   listSalesPG,
-  getNextSkuForCategoryPG,
   listEbayUpdatesPG,
   setEbayUpdateDonePG,
   getNextRefurbSkuPG,
@@ -31,7 +30,6 @@ import {
   dashboardCountsPG,
   listLossMakingPG,
   getProductBySkuPG,
-  findProductsByCodePG,
   listDuplicateReviewProductsPG,
   buildDuplicateReview,
 } from './pgProducts.js';
@@ -64,11 +62,12 @@ import {
   getPostagePrice,
   resolvePostageAssignment,
 } from './postageAutoAssignment.js';
+import { uniqueViolationError } from './categorySIdentity.js';
 import {
-  canonicalNotesIdentity,
-  planCategorySAddSmart,
-  uniqueViolationError,
-} from './categorySIdentity.js';
+  InventoryAddError,
+  parseInventoryAddRequest,
+  performInventoryAdd,
+} from './inventoryAddService.js';
 import {
   partsNeededListWhereSql,
   refurbActiveStatusSql,
@@ -785,183 +784,28 @@ app.post('/api/products', async (req, res) => {
 // Smart add product (auto SKU or bump quantity by PART NUMBER)
 app.post('/api/products/add-smart', async (req, res) => {
   try {
-    const {
-      category,
-      code,          // part number you type in
-      name = '',     // optional description
-      quantity = 0,
-      notes = null,
-      onEbay = false,
-      cost = 0,
-      retail = 0,
-      fees = 0,
-      postage = 0,
-battery_health = null,
-server_cpu_1 = null,
-server_cpu_2 = null,
-server_ram = null,
-server_hdd = null,
-pick_id = null,
-    } = req.body || {};
-
-    const qtyDelta = Number(quantity) || 0;
-
-    if (!code) return res.status(400).json({ error: 'part number (code) is required' });
-    if (qtyDelta <= 0) return res.status(400).json({ error: 'quantity must be > 0' });
-
-    const addSmartCError = retiredCAddSmartError(category);
+    const addSmartCError = retiredCAddSmartError(req.body?.category);
     if (addSmartCError) {
       return res.status(400).json({ error: RETIRED_CATEGORY_C_ERROR });
     }
-
-    const codeNorm = String(code).trim().toUpperCase();
-
-const prefix = typeof category === 'string'
-  ? category.trim().toUpperCase()
-  : '';
-if (prefix.startsWith('C')) {
-  return res.status(400).json({ error: RETIRED_CATEGORY_C_ERROR });
-}
-const isUniqueItem = prefix === 'C' || prefix === 'E';
-
-if (prefix === 'S') {
-  const notesCheck = canonicalNotesIdentity(notes);
-  if (!notesCheck.ok) {
-    return res.status(400).json({ error: notesCheck.error });
-  }
-}
-
-// 1) Duplicate check by PART NUMBER (code)
-// C batteries and E servers should NOT merge duplicates
-let matches = [];
-
-if (!isUniqueItem) {
-  matches = await findProductsByCodePG(codeNorm);
-}
-
-    let incrementTarget = null;
-    let createNotes = notes;
-
-    if (prefix === 'S') {
-      const plan = planCategorySAddSmart({
-        prefix,
-        code: codeNorm,
-        notes,
-        matches,
-      });
-      if (plan.kind === 'invalid_notes' || plan.kind === 'invalid_code') {
-        return res.status(400).json({ error: plan.error });
-      }
-      if (plan.kind === 'ambiguous') {
-        return res.status(409).json({ error: plan.error });
-      }
-      if (plan.kind === 'increment') {
-        incrementTarget = plan.product;
-      } else {
-        createNotes = plan.notes;
-      }
-    } else if (matches.length > 1) {
-      const pickId = Number(pick_id);
-
-      if (!Number.isFinite(pickId) || pickId <= 0) {
-        return res.status(409).json({
-          error: `Part number found in multiple products (${matches.length}). Please choose one.`,
-          candidates: matches.map(m => ({
-            id: m.id,
-            sku: m.sku,
-            name: m.name,
-            notes: m.notes,
-            quantity: m.quantity,
-          })),
-        });
-      }
-
-      const chosen = matches.find(m => Number(m.id) === pickId);
-      if (!chosen) return res.status(400).json({ error: 'pick_id not in candidates' });
-      incrementTarget = chosen;
-    } else if (matches.length === 1) {
-      incrementTarget = matches[0];
+    const prefix = typeof req.body?.category === 'string'
+      ? req.body.category.trim().toUpperCase()
+      : '';
+    if (prefix.startsWith('C')) {
+      return res.status(400).json({ error: RETIRED_CATEGORY_C_ERROR });
     }
 
-    if (incrementTarget) {
-      const result = await withTransaction(async (client) => {
-        const exec = (text, params) => client.query(text, params);
-        const { rows: lockedRows } = await exec(
-          'SELECT * FROM products WHERE id = $1 FOR UPDATE',
-          [incrementTarget.id]
-        );
-        const existing = lockedRows[0];
-        if (!existing) {
-          const err = new Error('not found');
-          err.statusCode = 404;
-          throw err;
-        }
+    const parsed = parseInventoryAddRequest(req.body);
+    if (!parsed.ok) return res.status(parsed.status).json({ error: parsed.error });
 
-        const oldQty = Number(existing.quantity) || 0;
-        const updated = await adjustQtyPG(existing.id, qtyDelta, exec);
-        if (!updated) {
-          const err = new Error('not found');
-          err.statusCode = 404;
-          throw err;
-        }
-        const newQty = Number(updated.quantity) || 0;
-
-        if (oldQty === 0 && newQty > 0) {
-          await setEbayStatus(existing.id, 'ready_to_list', exec);
-        }
-
-        await recordListedQuantityIncreasePG(
-          {
-            sku: existing.sku,
-            code: existing.code || codeNorm,
-            oldQty,
-            newQty,
-            listed: productIsAlreadyListed(existing),
-            note: notes || null,
-          },
-          exec
-        );
-
-        return { existing, oldQty, newQty };
-      });
-
-      return res.json({
-        message: `UPDATED: SKU ${result.existing.sku} (qty ${result.oldQty} → ${result.newQty}) ✅`,
-      });
-    }
-
-    // NO MATCH -> create new item (category required)
-    if (!prefix) return res.status(400).json({ error: 'category is required for new items' });
-
-    const newSku = await getNextSkuForCategoryPG(prefix);
-
-    const created = await createProductPG({
-      sku: newSku,
-      code: codeNorm,
-      name: name || codeNorm,
-      notes: createNotes,
-      on_ebay: onEbay ? 1 : 0,
-      cost,
-      retail,
-      fees,
-      postage,
-      quantity: qtyDelta,
-
-      battery_health:
-  battery_health == null || String(battery_health).trim() === ''
-    ? null
-    : String(battery_health).trim(),
-
-server_cpu_1: server_cpu_1 || null,
-server_cpu_2: server_cpu_2 || null,
-server_ram: server_ram || null,
-server_hdd: server_hdd || null,
-    });
-
-    return res.json({
-      message: `CREATED: New SKU ${created.sku} (qty ${created.quantity}) ✅ label the item`,
-    });
+    const result = await withTransaction((client) =>
+      performInventoryAdd((text, params) => client.query(text, params), parsed.value)
+    );
+    return res.status(result.status).json(result.body);
   } catch (err) {
+    if (err instanceof InventoryAddError) {
+      return res.status(err.statusCode).json({ error: err.publicMessage });
+    }
     if (isRetiredCategoryCError(err)) {
       return res.status(400).json({ error: RETIRED_CATEGORY_C_ERROR });
     }

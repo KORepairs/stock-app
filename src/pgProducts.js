@@ -51,7 +51,7 @@ server_cpu_1, server_cpu_2, server_ram, server_hdd
 }
 
 // Create a new product
-export async function createProductPG(data) {
+export async function createProductPG(data, queryFn) {
   const {
     sku,
     code = null,
@@ -76,8 +76,9 @@ export async function createProductPG(data) {
 
   assertProductCreateSkuAllowed(sku);
   const skuInsert = canonicalSku(sku);
+  const query = queryFn || pgQuery;
 
-  const { rows } = await pgQuery(
+  const { rows } = await query(
     `INSERT INTO products
      (sku, code, name, notes, on_ebay, ebay_status, ebay_notes, cost, retail, fees, postage, postage_group, needs_pics, battery_health, server_cpu_1, server_cpu_2, server_ram, server_hdd, quantity)
      VALUES
@@ -271,11 +272,12 @@ export async function stockInPG({ code, delta }) {
   return rows[0] || null;
 }
 
-export async function getNextSkuForCategoryPG(prefix) {
+export async function getNextSkuForCategoryPG(prefix, queryFn) {
   const p = String(prefix || '').trim().toUpperCase();
   if (!p) throw new Error('Category prefix required');
+  const query = queryFn || pgQuery;
 
-  const { rows } = await pgQuery(
+  const { rows } = await query(
     `
     SELECT sku
     FROM products

@@ -73,9 +73,12 @@ const migrationSrc = read('scripts/migrateProductsCodeIndexes.js');
 const envExampleSrc = read('.env.example');
 const packageSrc = read('package.json');
 
-const addSmartHandler = indexSrc
-  .split("app.post('/api/products/add-smart'")[1]
-  .split("app.get('/api/ebay-updates'")[0];
+const addSmartHandler =
+  indexSrc
+    .split("app.post('/api/products/add-smart'")[1]
+    .split("app.get('/api/ebay-updates'")[0] +
+  '\n' +
+  read('src/inventoryAddService.js');
 const assertSchemaFn = dbSrc
   .split('export async function assertSchema')[1]
   .split('export async function initDb')[0];
@@ -498,45 +501,40 @@ assert.equal(uniqueViolationError('products_sku_key'), null);
 console.log('--- Category E and C unchanged ---');
 assert.equal(retiredCAddSmartError('C'), 'Category C is retired');
 assert.equal(retiredCAddSmartError('E'), null);
-assert.match(addSmartHandler, /const isUniqueItem = prefix === 'C' \|\| prefix === 'E'/);
-assert.match(addSmartHandler, /if \(!isUniqueItem\) \{/);
+assert.match(addSmartHandler, /prefix !== 'E'/);
 assert.ok(
-  addSmartHandler.indexOf('retiredCAddSmartError') < addSmartHandler.indexOf('findProductsByCodePG')
+  addSmartHandler.indexOf('retiredCAddSmartError') <
+    addSmartHandler.indexOf('findInventoryAddCandidates')
 );
-assert.ok(addSmartHandler.indexOf("prefix.startsWith('C')") < addSmartHandler.indexOf('findProductsByCodePG'));
+assert.ok(
+  addSmartHandler.indexOf("prefix.startsWith('C')") <
+    addSmartHandler.indexOf('findInventoryAddCandidates')
+);
 assert.match(addSmartHandler, /prefix === 'S'/);
-assert.match(addSmartHandler, /planCategorySAddSmart/);
+assert.match(addSmartHandler, /classifyInventoryAdd/);
 
 console.log('--- add-smart source contracts ---');
+const performSrc = read('src/inventoryAddService.js').split(
+  'export async function performInventoryAdd'
+)[1];
 assert.ok(
-  addSmartHandler.indexOf('canonicalNotesIdentity') < addSmartHandler.indexOf('findProductsByCodePG'),
+  performSrc.indexOf('canonicalNotesIdentity') < performSrc.indexOf('findInventoryAddCandidates'),
   'Category S Notes validation occurs before the lookup'
 );
+assert.ok(performSrc.indexOf("prefix === 'S'") < performSrc.indexOf('findInventoryAddCandidates'));
 assert.ok(
-  addSmartHandler.indexOf("prefix === 'S'") < addSmartHandler.indexOf('findProductsByCodePG')
+  performSrc.indexOf("prefix !== 'E'") < performSrc.indexOf('findInventoryAddCandidates'),
+  'Category E skips duplicate matching'
 );
 assert.ok(
-  addSmartHandler.indexOf('canonicalNotesIdentity') < addSmartHandler.indexOf('planCategorySAddSmart')
+  performSrc.indexOf('classifyInventoryAdd') < performSrc.indexOf('incrementExisting'),
+  'no product write occurs before identity resolution'
 );
-assert.ok(
-  addSmartHandler.indexOf('planCategorySAddSmart') < addSmartHandler.indexOf('adjustQtyPG'),
-  'no product write occurs before S identity resolution'
-);
-assert.ok(
-  addSmartHandler.indexOf('planCategorySAddSmart') < addSmartHandler.indexOf('createProductPG')
-);
-assert.ok(
-  addSmartHandler.indexOf('planCategorySAddSmart') < addSmartHandler.indexOf('getNextSkuForCategoryPG')
-);
-assert.match(addSmartHandler, /kind === 'ambiguous'/);
+assert.ok(performSrc.indexOf('classifyInventoryAdd') < performSrc.indexOf('createSeparateProduct'));
+assert.match(addSmartHandler, /kind === 'confirm'/);
 assert.equal(addSmartHandler.includes('candidates:'), true);
-assert.ok(
-  addSmartHandler.indexOf("prefix === 'S'") < addSmartHandler.indexOf('candidates:'),
-  'S ambiguity returns before the non-S candidate picker'
-);
 assert.match(addSmartHandler, /kind === 'increment'/);
-assert.match(addSmartHandler, /createNotes = plan\.notes/);
-assert.match(addSmartHandler, /notes: createNotes/);
+assert.match(addSmartHandler, /notesForCreate/);
 assert.match(addSmartHandler, /setEbayStatus\(existing\.id, 'ready_to_list'(?:, exec)?\)/);
 assert.match(addSmartHandler, /recordListedQuantityIncreasePG/);
 assert.match(addSmartHandler, /uniqueViolationError\(err\.constraint\)/);

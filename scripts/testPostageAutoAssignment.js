@@ -35,9 +35,12 @@ const ebayPatchHandler = indexSrc
 const createHandler = indexSrc
   .split("app.post('/api/products',")[1]
   .split("app.post('/api/products/add-smart'")[0];
-const addSmartHandler = indexSrc
-  .split("app.post('/api/products/add-smart'")[1]
-  .split("app.get('/api/ebay-updates'")[0];
+const addSmartHandler =
+  indexSrc
+    .split("app.post('/api/products/add-smart'")[1]
+    .split("app.get('/api/ebay-updates'")[0] +
+  '\n' +
+  read('src/inventoryAddService.js');
 const stockInHandler = indexSrc
   .split("app.post('/api/stock/in'")[1]
   .split("app.post('/api/stock/out'")[0];

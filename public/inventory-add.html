@@ -161,6 +161,7 @@
             <input id="notes" type="text" placeholder="optional" />
             <p id="notesSHint" class="muted" style="display: none; margin: 6px 0 0">
               Motherboards with different processors must use different Notes and will receive separate SKUs.
+              Extra wording such as a BIOS password or a fault needs a choice and will not replace the saved name or notes.
             </p>
 
             <!-- Battery (C category) -->
@@ -189,6 +190,7 @@
               <div class="row">
                 <button id="submitBtn" type="button">Add / Update</button>
                 <button id="clearBtn" type="button">Clear</button>
+                <button id="restoreUnresolvedBtn" type="button" hidden>Restore unresolved submission</button>
               </div>
             </div>
           </div>
@@ -211,9 +213,9 @@
       >
         <div class="modalHeader">
           <div>
-            <h3 id="pickerTitle">Multiple matches found</h3>
+            <h3 id="pickerTitle">Possible matches</h3>
             <div class="muted" id="pickerSubtitle">
-              Choose which SKU you meant, and we’ll update its quantity.
+              No stock has been added yet. Choose a SKU, create a separate product, or cancel.
             </div>
           </div>
           <button type="button" id="pickerCloseBtn">✕</button>
@@ -223,7 +225,8 @@
 
         <div class="modalActions">
           <button type="button" id="pickerCancelBtn">Cancel</button>
-          <button type="button" id="pickerConfirmBtn">Update selected</button>
+          <button type="button" id="pickerCreateBtn">Create a separate product</button>
+          <button type="button" id="pickerAddBtn" disabled>Add to selected SKU</button>
         </div>
       </div>
     </div>
@@ -234,6 +237,84 @@
       let pendingPayload = null;
       let pendingCandidates = [];
       let selectedPickId = null;
+      let submissionId = null;
+      let submissionKey = null;
+      let inFlight = false;
+      const UNRESOLVED_KEY = "inventory-add-unresolved";
+      const SUBMISSION_TIMEOUT_MS = 20000;
+
+      function formKey() {
+        return JSON.stringify({
+          category: $("#category").value,
+          code: $("#code").value.trim(),
+          quantity: $("#quantity").value,
+          notes: $("#notes").value.trim(),
+        });
+      }
+
+      function readUnresolved() {
+        try {
+          const parsed = JSON.parse(localStorage.getItem(UNRESOLVED_KEY) || "null");
+          if (!parsed || typeof parsed.id !== "string" || typeof parsed.key !== "string") return null;
+          return parsed;
+        } catch {
+          return null;
+        }
+      }
+
+      function writeUnresolved(id, key) {
+        localStorage.setItem(UNRESOLVED_KEY, JSON.stringify({ id, key }));
+        $("#restoreUnresolvedBtn").hidden = false;
+      }
+
+      function finishSubmission() {
+        submissionId = null;
+        submissionKey = null;
+        localStorage.removeItem(UNRESOLVED_KEY);
+        $("#restoreUnresolvedBtn").hidden = true;
+      }
+
+      function restoreUnresolved() {
+        const stored = readUnresolved();
+        if (!stored) return false;
+        const fields = JSON.parse(stored.key);
+        $("#category").value = fields.category || "A";
+        $("#code").value = fields.code || "";
+        $("#quantity").value = fields.quantity || "1";
+        $("#notes").value = fields.notes || "";
+        submissionId = stored.id;
+        submissionKey = stored.key;
+        syncCategoryFields();
+        show("This add has not received a result. Press Add / Update to retry the same submission.");
+        return true;
+      }
+
+      function submissionForCurrentForm() {
+        const key = formKey();
+        const stored = readUnresolved();
+        if (stored && stored.key !== key) return null;
+        if (submissionId && submissionKey === key) {
+          writeUnresolved(submissionId, key);
+          return submissionId;
+        }
+        if (stored && stored.key === key) {
+          submissionId = stored.id;
+          submissionKey = key;
+          return submissionId;
+        }
+        submissionId = crypto.randomUUID();
+        submissionKey = key;
+        writeUnresolved(submissionId, key);
+        return submissionId;
+      }
+
+      function setBusy(busy) {
+        inFlight = busy;
+        $("#submitBtn").disabled = busy;
+        $("#pickerCancelBtn").disabled = busy;
+        $("#pickerCreateBtn").disabled = busy;
+        $("#pickerAddBtn").disabled = busy || !selectedPickId;
+      }
 
       function show(obj) {
         if (obj && typeof obj === "object" && obj.message) {
@@ -244,46 +325,59 @@
           typeof obj === "string" ? obj : JSON.stringify(obj, null, 2);
       }
 
+      function displayValue(value) {
+        if (value == null || String(value).trim() === "") return "—";
+        return String(value);
+      }
+
+      function displayMoney(value) {
+        if (value == null || value === "") return "—";
+        const number = Number(value);
+        if (!Number.isFinite(number)) return displayValue(value);
+        return "£" + number.toFixed(2);
+      }
+
       function openPicker(candidates, payload, errorText) {
         pendingCandidates = Array.isArray(candidates) ? candidates : [];
         pendingPayload = payload;
-        selectedPickId = pendingCandidates[0]?.id ?? null;
+        selectedPickId = null;
 
         $("#pickerSubtitle").textContent =
           errorText ||
-          "Choose which SKU you meant, and we’ll update its quantity.";
+          "No stock has been added yet. Choose a SKU, create a separate product, or cancel.";
         const list = $("#candidateList");
         list.innerHTML = "";
+        $("#pickerAddBtn").disabled = true;
 
         for (const c of pendingCandidates) {
-          const notesText =
-            c.notes == null || String(c.notes).trim() === ""
-              ? "—"
-              : String(c.notes);
-
           const row = document.createElement("div");
           row.className = "candidate";
           row.dataset.id = String(c.id);
 
           row.innerHTML = `
-          <input type="radio" name="pick" ${c.id === selectedPickId ? "checked" : ""} />
+          <input type="radio" name="pick" />
           <div class="candMain">
             <div class="candTop">
               <span class="sku">${escapeHtml(c.sku || "")}</span>
-              <span>${escapeHtml(c.name || "")}</span>
-              <span class="qtyPill">Qty: ${Number(c.quantity ?? 0)}</span>
+              <span class="qtyPill">Qty ${Number(c.quantity ?? 0)} → ${Number(c.quantity_after ?? 0)}</span>
             </div>
-            <div class="candNotes"><strong>Notes:</strong> ${escapeHtml(notesText)}</div>
+            <div class="candNotes"><strong>Product name:</strong> ${escapeHtml(displayValue(c.name))}</div>
+            <div class="candNotes"><strong>Part number:</strong> ${escapeHtml(displayValue(Object.prototype.hasOwnProperty.call(c, "part_number") ? c.part_number : c.code))}</div>
+            <div class="candNotes"><strong>Notes:</strong> ${escapeHtml(displayValue(c.notes))}</div>
+            <div class="candNotes"><strong>Current quantity:</strong> ${escapeHtml(String(Number(c.quantity ?? 0)))}</div>
+            <div class="candNotes"><strong>Quantity after increment:</strong> ${escapeHtml(String(Number(c.quantity_after ?? 0)))}</div>
+            <div class="candNotes"><strong>Retail price:</strong> ${escapeHtml(displayMoney(c.retail))}</div>
+            <div class="candNotes"><strong>Reason:</strong> ${escapeHtml(displayValue(c.reason))}</div>
           </div>
         `;
 
           row.addEventListener("click", () => {
             selectedPickId = c.id;
-            // update radios
             list.querySelectorAll(".candidate").forEach((x) => {
               const radio = x.querySelector('input[type="radio"]');
               radio.checked = Number(x.dataset.id) === Number(selectedPickId);
             });
+            $("#pickerAddBtn").disabled = inFlight || !selectedPickId;
           });
 
           list.appendChild(row);
@@ -302,52 +396,83 @@
       }
 
       async function submitAddSmart(payload) {
-        const res = await fetch("/api/products/add-smart", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-        });
+        setBusy(true);
+        try {
+          const res = await fetch("/api/products/add-smart", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+            signal: AbortSignal.timeout(SUBMISSION_TIMEOUT_MS),
+          });
 
-        const json = await res.json();
+          const raw = await res.text();
+          let json;
+          try {
+            json = JSON.parse(raw);
+          } catch {
+            throw new Error(
+              "The server did not return a result. The same submission will be retried, and a new product was not created from this page."
+            );
+          }
 
-        // If ambiguous: show picker
-        if (res.status === 409 && json && json.candidates) {
-          openPicker(json.candidates, payload, json.error || null);
-          return { ok: false, handled: true, json };
+          if (res.status === 409 && json && json.confirmation_required) {
+            const nextPayload = {
+              ...payload,
+              submission_id: json.submission_id || payload.submission_id,
+              confirmation_nonce: json.confirmation_nonce,
+            };
+            if (json.submission_id) {
+              submissionId = json.submission_id;
+              writeUnresolved(submissionId, submissionKey || formKey());
+            }
+            openPicker(json.candidates, nextPayload, json.error || null);
+            return { ok: false, handled: true, json };
+          }
+
+          show(json);
+          finishSubmission();
+
+          if (res.ok) {
+            closePicker();
+            $("#code").value = "";
+            $("#quantity").value = 1;
+            $("#notes").value = "";
+            $("#code").focus();
+            $("#battery_health").value = "";
+            $("#server_cpu_1").value = "";
+            $("#server_cpu_2").value = "";
+            $("#server_ram").value = "";
+            $("#server_hdd").value = "";
+          }
+
+          return { ok: res.ok, handled: true, json };
+        } finally {
+          setBusy(false);
         }
-
-        // normal response
-        show(json);
-
-        if (res.ok) {
-          $("#code").value = "";
-          $("#quantity").value = 1;
-          $("#notes").value = "";
-          $("#code").focus();
-          $('#battery_health').value = '';
-$('#server_cpu_1').value = '';
-$('#server_cpu_2').value = '';
-$('#server_ram').value = '';
-$('#server_hdd').value = '';
-        }
-
-        return { ok: res.ok, handled: true, json };
       }
 
       async function addSmart() {
+        if (inFlight) return;
+        const submission_id = submissionForCurrentForm();
+        if (!submission_id) {
+          $("#restoreUnresolvedBtn").hidden = false;
+          return show(
+            "A previous add has not received a result. Restore that submission and retry it before starting a new one."
+          );
+        }
         const payload = {
-  category: $('#category').value,
-  code: $('#code').value.trim(),
-  quantity: Number($('#quantity').value || 0),
-  notes: $('#notes').value.trim() || null,
-  onEbay: false,
-
-  battery_health: $('#battery_health').value || null,
-  server_cpu_1: $('#server_cpu_1').value || null,
-  server_cpu_2: $('#server_cpu_2').value || null,
-  server_ram: $('#server_ram').value || null,
-  server_hdd: $('#server_hdd').value || null,
-};
+          category: $("#category").value,
+          code: $("#code").value.trim(),
+          quantity: Number($("#quantity").value || 0),
+          notes: $("#notes").value.trim() || null,
+          onEbay: false,
+          battery_health: $("#battery_health").value || null,
+          server_cpu_1: $("#server_cpu_1").value || null,
+          server_cpu_2: $("#server_cpu_2").value || null,
+          server_ram: $("#server_ram").value || null,
+          server_hdd: $("#server_hdd").value || null,
+          submission_id,
+        };
 
         if (!payload.code) return show("Please enter a Part Number.");
         if (!payload.quantity || payload.quantity <= 0)
@@ -356,23 +481,51 @@ $('#server_hdd').value = '';
         try {
           await submitAddSmart(payload);
         } catch (err) {
+          if (err && err.name === "AbortError") {
+            show("The request timed out. The same submission is still open. Press Add / Update to retry it.");
+            return;
+          }
           show("ERROR: " + err.message);
         }
       }
 
       // Picker buttons
-      $("#pickerCloseBtn").addEventListener("click", closePicker);
-      $("#pickerCancelBtn").addEventListener("click", closePicker);
+      $("#pickerCloseBtn").addEventListener("click", () => {
+        if (inFlight) return;
+        closePicker();
+        finishSubmission();
+      });
+      $("#pickerCancelBtn").addEventListener("click", () => {
+        if (inFlight) return;
+        closePicker();
+        finishSubmission();
+        show("Cancelled. No stock was changed.");
+      });
 
-      $("#pickerConfirmBtn").addEventListener("click", async () => {
-        if (!pendingPayload) return;
+      $("#pickerAddBtn").addEventListener("click", async () => {
+        if (inFlight || !pendingPayload) return;
         if (!selectedPickId) return show("Please select a SKU.");
 
         try {
-          // re-submit with pick_id
           await submitAddSmart({ ...pendingPayload, pick_id: selectedPickId });
-          closePicker();
         } catch (err) {
+          if (err && err.name === "AbortError") {
+            show("The request timed out. The same submission is still open. Press Add to selected SKU to retry it.");
+            return;
+          }
+          show("ERROR: " + err.message);
+        }
+      });
+
+      $("#pickerCreateBtn").addEventListener("click", async () => {
+        if (inFlight || !pendingPayload) return;
+        try {
+          await submitAddSmart({ ...pendingPayload, create_separate: true });
+        } catch (err) {
+          if (err && err.name === "AbortError") {
+            show("The request timed out. The same submission is still open. Press Create a separate product to retry it.");
+            return;
+          }
           show("ERROR: " + err.message);
         }
       });
@@ -390,6 +543,10 @@ $('#server_hdd').value = '';
       });
 
       $("#submitBtn").addEventListener("click", addSmart);
+      $("#restoreUnresolvedBtn").addEventListener("click", () => {
+        if (inFlight) return;
+        if (!restoreUnresolved()) show("There is no unresolved submission to restore.");
+      });
       $("#clearBtn").addEventListener("click", () => {
         $("#code").value = "";
         $("#quantity").value = 1;
@@ -407,6 +564,14 @@ $('#server_hdd').value = '';
 
       $('#category').addEventListener('change', syncCategoryFields);
       syncCategoryFields();
+      if (readUnresolved()) {
+        try {
+          restoreUnresolved();
+          $("#restoreUnresolvedBtn").hidden = false;
+        } catch {
+          finishSubmission();
+        }
+      }
 
       function escapeHtml(s = "") {
         return String(s).replace(

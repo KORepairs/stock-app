@@ -77,8 +77,22 @@ import {
   productIsAlreadyListed,
   recordListedQuantityIncreasePG,
 } from './ebayQuantityUpdates.js';
-import fs from 'node:fs';
-import multer from 'multer';
+import {
+  assertZipUpload,
+  createBackupUpload,
+  createImageUpload,
+  discardRequestUpload,
+  clientSentIdImagePath,
+  receiveSingle,
+  registerProtectedUploads,
+  uploadLocations,
+} from './uploadSecurity.js';
+import {
+  findCustomerIdImage,
+  imageRecordFromUpload,
+  insertCustomerIdImage,
+  linkCustomerIdImage,
+} from './customerIdImages.js';
 import archiver from 'archiver';
 import cron from 'node-cron';
 import AdmZip from 'adm-zip';
@@ -108,24 +122,18 @@ const __dirname  = path.dirname(__filename);
 const app = express();
 
 
-// ----- File uploads for Trade-ins -----
-const uploadDir = path.join(__dirname, '..', 'uploads');
-if (!fs.existsSync(uploadDir)) {
-  fs.mkdirSync(uploadDir, { recursive: true });
-}
-
-const storage = multer.diskStorage({
-  destination: (req, file, cb) => cb(null, uploadDir),
-  filename: (req, file, cb) => {
-    const safeName = file.originalname.replace(/\s+/g, '_');
-    cb(null, Date.now() + '-' + safeName);
-  },
+// New ID images are stored in PostgreSQL. Existing /uploads/<name>
+// references are served from that table. Backup zips use a private temp
+// directory that is not served. A file still on disk is served only when
+// the database has no row for that name.
+const { uploadDir, tempDir } = uploadLocations(path.join(__dirname, '..'));
+const imageUpload = createImageUpload();
+const backupUpload = createBackupUpload(tempDir);
+registerProtectedUploads(app, {
+  uploadDir,
+  parseAuth: auth,
+  loadStoredImage: (storedName) => findCustomerIdImage(pgQuery, storedName),
 });
-
-const upload = multer({ storage });
-
-// Serve uploaded ID images
-app.use('/uploads', express.static(uploadDir));
 
 
 console.log('[startup] BASIC_USER:',
@@ -136,12 +144,18 @@ console.log('[startup] BASIC_USER:',
 
 const USER = process.env.BASIC_USER || '';
 const PASS = process.env.BASIC_PASS || '';
+const PUBLIC_PATHS = new Set(['/api/health', '/api/health/db']);
 
 app.use((req, res, next) => {
-  if (req.path.startsWith('/api/health')) {
+  if (PUBLIC_PATHS.has(req.path)) {
     return next();
   }
-  if (!USER || !PASS) return next();
+  if (USER.trim() === '' || PASS.trim() === '') {
+    return res
+      .status(503)
+      .type('text/plain')
+      .send('The application is unavailable because authentication is not configured.');
+  }
 
   const identity = establishBasicAuthIdentity(USER, PASS, auth(req));
   if (identity.allow) {
@@ -1795,9 +1809,20 @@ app.delete('/api/tradein/:id', async (req, res) => {
 });
 
 // Create trade-in + auto-create refurb item
-app.post('/api/tradein', upload.single('id_image'), async (req, res) => {
-  console.log('HIT POST /api/tradein');
+app.post('/api/tradein', receiveSingle(imageUpload, 'id_image'), async (req, res) => {
   try {
+    let imageRecord = null;
+    if (req.file) {
+      try {
+        imageRecord = imageRecordFromUpload(req.file);
+      } catch (imageErr) {
+        const statusCode = imageErr && imageErr.statusCode ? imageErr.statusCode : 400;
+        const message = imageErr && imageErr.statusCode
+          ? imageErr.message
+          : 'Upload was rejected.';
+        return res.status(statusCode).json({ error: message });
+      }
+    }
     const {
       customer_id, 
       customer_name,
@@ -1835,11 +1860,12 @@ app.post('/api/tradein', upload.single('id_image'), async (req, res) => {
 
     const valuationNum = valuation ? Number(valuation) : null;
     const agreedNum    = agreed_value ? Number(agreed_value) : null;
-    const idImagePath = req.file ? `/uploads/${req.file.filename}` : null;
+    const idImagePath = imageRecord ? imageRecord.publicPath : null;
     const existingCustId = customer_id ? Number(customer_id) : null;
 
     const tradeRow = await withTransaction(async (client) => {
       const exec = (text, params) => client.query(text, params);
+      if (imageRecord) await insertCustomerIdImage(client, imageRecord);
 
       let custId = existingCustId;
 
@@ -1942,7 +1968,14 @@ app.post('/api/tradein', upload.single('id_image'), async (req, res) => {
         ]
       );
 
-      return tradeRes.rows[0];
+      const created = tradeRes.rows[0];
+      if (imageRecord) {
+        await linkCustomerIdImage(client, imageRecord.storedName, {
+          customerId: custId,
+          tradeInId: created.id,
+        });
+      }
+      return created;
     });
 
     res.status(201).json(tradeRow);
@@ -1950,8 +1983,11 @@ app.post('/api/tradein', upload.single('id_image'), async (req, res) => {
     if (err && err.statusCode === 400) {
       return res.status(400).json({ error: err.message });
     }
-    console.error('Error creating trade-in:', err);
+    console.error('Error creating trade-in.');
     res.status(500).json({ error: 'Failed to create trade-in' });
+  } finally {
+    await discardRequestUpload(req);
+    if (req.file) req.file.buffer = null;
   }
 });
 
@@ -2480,16 +2516,19 @@ app.get('/api/customers', async (req, res) => {
 // Create a customer
 app.post('/api/customers', async (req, res) => {
   try {
-    const { name, phone = null, address = null, notes = null, id_image_path = null } = req.body || {};
+    const { name, phone = null, address = null, notes = null } = req.body || {};
+if (clientSentIdImagePath(req.body)) {
+  return res.status(400).json({ error: 'ID image path cannot be set from this request.' });
+}
 if (!name) return res.status(400).json({ error: 'name is required' });
 
 const { rows } = await pgQuery(
   `
-  INSERT INTO customers (name, phone, address, notes, id_image_path)
-  VALUES ($1,$2,$3,$4,$5)
+  INSERT INTO customers (name, phone, address, notes)
+  VALUES ($1,$2,$3,$4)
   RETURNING *;
   `,
-  [String(name).trim(), phone, address, notes, id_image_path]
+  [String(name).trim(), phone, address, notes]
 );
 
 res.status(201).json(rows[0]);
@@ -2504,7 +2543,10 @@ app.put('/api/customers/:id', async (req, res) => {
     const id = Number(req.params.id);
     if (!id) return res.status(400).json({ error: 'invalid id' });
 
-    const { name, phone, email, notes, id_image_path } = req.body || {};
+    if (clientSentIdImagePath(req.body)) {
+      return res.status(400).json({ error: 'ID image path cannot be set from this request.' });
+    }
+    const { name, phone, email, notes } = req.body || {};
 
     const { rows } = await pgQuery(
       `
@@ -2514,12 +2556,11 @@ app.put('/api/customers/:id', async (req, res) => {
         phone = COALESCE($2, phone),
         email = COALESCE($3, email),
         notes = COALESCE($4, notes),
-        id_image_path = COALESCE($5, id_image_path),
         updated_at = NOW()
-      WHERE id = $6
+      WHERE id = $5
       RETURNING *;
       `,
-      [name ?? null, phone ?? null, email ?? null, notes ?? null, id_image_path ?? null, id]
+      [name ?? null, phone ?? null, email ?? null, notes ?? null, id]
     );
 
     if (!rows[0]) return res.status(404).json({ error: 'not found' });
@@ -2738,11 +2779,12 @@ cron.schedule('0 23 * * *', async () => {
   }
 });
 
-app.post('/api/backup/preview', upload.single('backup_zip'), async (req, res) => {
+app.post('/api/backup/preview', receiveSingle(backupUpload, 'backup_zip'), async (req, res) => {
   try {
     if (!req.file) {
       return res.status(400).json({ error: 'No file uploaded' });
     }
+    await assertZipUpload(req.file);
 
     const zip = new AdmZip(req.file.path);
 
@@ -2789,16 +2831,22 @@ app.post('/api/backup/preview', upload.single('backup_zip'), async (req, res) =>
     });
 
   } catch (err) {
-    console.error('preview error:', err);
-    res.status(500).json({ error: err.message });
+    console.error('preview error');
+    const statusCode = err && err.statusCode ? err.statusCode : 500;
+    res.status(statusCode).json({
+      error: statusCode === 400 ? err.message : 'Could not preview the backup.',
+    });
+  } finally {
+    await discardRequestUpload(req);
   }
 });
 
-app.post('/api/backup/restore', upload.single('backup_zip'), async (req, res) => {
+app.post('/api/backup/restore', receiveSingle(backupUpload, 'backup_zip'), async (req, res) => {
   try {
     if (!req.file) {
       return res.status(400).json({ error: 'No backup file uploaded' });
     }
+    await assertZipUpload(req.file);
 
     const confirm = String(req.body.confirm || '').toLowerCase();
 
@@ -2887,8 +2935,16 @@ app.post('/api/backup/restore', upload.single('backup_zip'), async (req, res) =>
     }
 
   } catch (err) {
-    console.error('restore backup error:', err);
-    res.status(500).json({ error: err.message });
+    console.error('restore backup error');
+    const statusCode = err && err.statusCode ? err.statusCode : 500;
+    const safeMessage = err && typeof err.message === 'string' && !err.message.includes('/')
+      ? err.message
+      : 'Could not restore the backup.';
+    res.status(statusCode).json({
+      error: statusCode === 400 ? err.message : safeMessage,
+    });
+  } finally {
+    await discardRequestUpload(req);
   }
 });
 

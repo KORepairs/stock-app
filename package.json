@@ -12,7 +12,11 @@
     "db:bootstrap:dev": "node scripts/bootstrapDevDb.js",
     "db:migrate:duplicate-review-decisions": "node scripts/createDuplicateReviewDecisions.js",
     "db:migrate:products-code-indexes": "node scripts/migrateProductsCodeIndexes.js",
-    "db:migrate:stocktake-reconciliation": "node scripts/migrateStocktakeReconciliation.js"
+    "db:migrate:stocktake-reconciliation": "node scripts/migrateStocktakeReconciliation.js",
+    "db:migrate:customer-id-images": "node scripts/migrateCustomerIdImageTable.js",
+    "db:copy:customer-id-images": "node scripts/migrateCustomerIdImages.js",
+    "db:backup:customer-id-images": "node scripts/backupCustomerIdImages.js",
+    "db:restore:customer-id-images": "node scripts/restoreCustomerIdImages.js"
   },
   "dependencies": {
     "adm-zip": "^0.5.17",

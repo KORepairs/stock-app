@@ -10,6 +10,11 @@ import {
   STOCKTAKE_PREVIEW_COLUMNS,
   STOCKTAKE_RECONCILIATION_COLUMNS,
 } from './stocktakeSchema.js';
+import {
+  CREATE_CUSTOMER_ID_IMAGES_SQL,
+  CUSTOMER_ID_IMAGE_COLUMNS,
+  CUSTOMER_ID_IMAGES_TABLE,
+} from './customerIdImages.js';
 
 export const EXPECTED_TABLES = [
   'products',
@@ -24,6 +29,7 @@ export const EXPECTED_TABLES = [
   'duplicate_review_decisions',
   'stocktake_reconciliations',
   'stocktake_previews',
+  CUSTOMER_ID_IMAGES_TABLE,
 ];
 
 export const EXPECTED_COLUMNS = {
@@ -158,6 +164,7 @@ export const EXPECTED_COLUMNS = {
   ],
   stocktake_reconciliations: STOCKTAKE_RECONCILIATION_COLUMNS,
   stocktake_previews: STOCKTAKE_PREVIEW_COLUMNS,
+  [CUSTOMER_ID_IMAGES_TABLE]: CUSTOMER_ID_IMAGE_COLUMNS,
 };
 
 // FK-safe order: parents before children.
@@ -330,4 +337,5 @@ export const CREATE_STATEMENTS = [
       ON duplicate_review_decisions (reviewed_at DESC)`,
   CREATE_STOCKTAKE_RECONCILIATIONS_SQL,
   CREATE_STOCKTAKE_PREVIEWS_SQL,
+  CREATE_CUSTOMER_ID_IMAGES_SQL,
 ];

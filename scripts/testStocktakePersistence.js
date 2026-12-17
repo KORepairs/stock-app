@@ -168,7 +168,9 @@ await check('stocktake routes fail closed when authentication is not configured'
     else process.env.BASIC_PASS = savedPass;
   }
   const index = fs.readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
-  assert.match(index, /if \(!USER \|\| !PASS\) return next\(\)/);
+  assert.match(index, /PUBLIC_PATHS\.has\(req\.path\)/);
+  assert.match(index, /authentication is not configured/);
+  assert.doesNotMatch(index, /if \(!USER \|\| !PASS\) return next\(\)/);
   const routes = fs.readFileSync(new URL('../src/stocktakeRoutes.js', import.meta.url), 'utf8');
   assert.match(routes, /requireUser\(req, res\)/);
   assert.doesNotMatch(routes, /body\.username/);

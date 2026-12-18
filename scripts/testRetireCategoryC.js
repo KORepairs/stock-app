@@ -25,9 +25,12 @@ const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
 const indexSrc = read('src/index.js');
 const pgProductsSrc = read('src/pgProducts.js');
-const addSmartHandler = indexSrc
-  .split("app.post('/api/products/add-smart'")[1]
-  .split("app.get('/api/ebay-updates'")[0];
+const addSmartHandler =
+  indexSrc
+    .split("app.post('/api/products/add-smart'")[1]
+    .split("app.get('/api/ebay-updates'")[0] +
+  '\n' +
+  read('src/inventoryAddService.js');
 const createHandler = indexSrc
   .split("app.post('/api/products',")[1]
   .split("app.post('/api/products/add-smart'")[0];
@@ -227,7 +230,7 @@ console.log('--- static route/source assertions ---');
 
 assert.ok(
   addSmartHandler.indexOf('retiredCAddSmartError') <
-    addSmartHandler.indexOf('findProductsByCodePG'),
+    addSmartHandler.indexOf('findInventoryAddCandidates'),
   'add-smart C gate text appears before match lookup'
 );
 assert.ok(
@@ -273,7 +276,9 @@ assert.ok(
 assert.match(createProductFn, /const skuInsert = canonicalSku\(sku\)/);
 assert.equal(createProductFn.includes('?? sku'), false);
 
-const createCallSites = indexSrc.split('createProductPG(').slice(1);
+const createCallSites = (indexSrc + '\n' + read('src/inventoryAddService.js'))
+  .split('createProductPG(')
+  .slice(1);
 assert.equal(createCallSites.length, 3, '10. three createProductPG callers');
 assert.match(createHandler, /isRetiredCategoryCError/);
 assert.match(createHandler, /isInvalidProductSkuError/);

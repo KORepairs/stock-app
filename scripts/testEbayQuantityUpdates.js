@@ -20,9 +20,12 @@ const helperSrc = read('src/ebayQuantityUpdates.js');
 const pgProductsSrc = read('src/pgProducts.js');
 const ebayPageSrc = read('public/report-ebay-updates.html');
 
-const addSmartHandler = indexSrc
-  .split("app.post('/api/products/add-smart'")[1]
-  .split("app.get('/api/ebay-updates'")[0];
+const addSmartHandler =
+  indexSrc
+    .split("app.post('/api/products/add-smart'")[1]
+    .split("app.get('/api/ebay-updates'")[0] +
+  '\n' +
+  read('src/inventoryAddService.js');
 const putHandler = indexSrc
   .split("app.put('/api/products/:id'")[1]
   .split("app.patch('/api/products/:id/ebay'")[0];
@@ -337,8 +340,11 @@ assert.match(addSmartHandler, /recordListedQuantityIncreasePG/);
 assert.match(addSmartHandler, /productIsAlreadyListed\(existing\)/);
 assert.match(addSmartHandler, /setEbayStatus\(existing\.id, 'ready_to_list'(?:, exec)?\)/);
 assert.equal(addSmartHandler.includes('logEbayUpdatePG'), false);
+const createSeparateFn = read('src/inventoryAddService.js')
+  .split('async function createSeparateProduct')[1]
+  .split('function offeredCandidates')[0];
 assert.equal(
-  addSmartHandler.split('createProductPG')[1].includes('recordListedQuantityIncreasePG'),
+  createSeparateFn.includes('recordListedQuantityIncreasePG'),
   false,
   'new product create does not write an eBay quantity update'
 );
